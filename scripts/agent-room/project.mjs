@@ -28,9 +28,13 @@ export function excludeFromGit(dir, pattern) {
 
 export function createProject(dir) {
   mkdirSync(dir); // non-recursive on purpose: an existing folder must fail
+  initRepo(dir);
+}
+
+export function initRepo(dir, message = 'chore: start project') {
   git(dir, ['init', '-q', '-b', 'main']);
   writeFileSync(join(dir, '.gitignore'), 'node_modules/\n', 'utf8');
-  commitAll(dir, 'chore: start project');
+  commitAll(dir, message);
 }
 
 export function commitAll(dir, message) {

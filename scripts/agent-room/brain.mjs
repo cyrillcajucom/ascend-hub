@@ -1,0 +1,216 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { AGENT_IDS } from './parse.mjs';
+import { resolveDebateFolder, roomError } from './paths.mjs';
+import { commitAll, initRepo } from './project.mjs';
+import { readJson, writeFileAtomic, writeJsonAtomic } from './store.mjs';
+
+export const MAX_NOTES = 20_000;
+const MAX_NAME = 40;
+const MAX_LOOKS = 8;
+const PATH_ID = /^[a-z0-9-]{1,40}-[0-9a-f]{6}$/;
+
+const slug = name => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40).replace(/^-|-$/g, '') || 'path';
+const hex = bytes => randomBytes(bytes).toString('hex');
+const versionOf = text => createHash('sha256').update(text).digest('hex').slice(0, 12);
+
+function cleanName(value) {
+  const name = typeof value === 'string' ? value.trim() : '';
+  if (!name || name.length > MAX_NAME || /[\r\n]/.test(name)) throw roomError('PATH_NAME_INVALID', `A name is 1 to ${MAX_NAME} characters on one line.`);
+  return name;
+}
+
+// The Desk's paths, notes and chats: plain files under brainRoot, one folder per path (path.json, notes.md, chat.jsonl).
+// Everything is read from disk each time, so the files are the only truth. Only Hub writes here; the AIs never do.
+export class Brain {
+  constructor(settings) {
+    this.settings = settings;
+  }
+
+  file(id, name = '') {
+    if (typeof id !== 'string' || !PATH_ID.test(id)) throw roomError('PATH_UNKNOWN', String(id));
+    return join(this.settings.brainRoot, 'paths', id, name);
+  }
+
+  // Every path, oldest first. A damaged path.json costs only its own path.
+  list() {
+    const root = join(this.settings.brainRoot, 'paths');
+    const paths = (existsSync(root) ? readdirSync(root) : []).filter(id => PATH_ID.test(id)).flatMap(id => {
+      try {
+        const saved = readJson(this.file(id, 'path.json'));
+        return saved ? [{ id, ...saved }] : [];
+      } catch (error) {
+        console.warn(`Desk: ${id}/path.json cannot be read (${error.message}).`);
+        return [];
+      }
+    });
+    const byId = new Map(paths.map(p => [p.id, p]));
+    return paths.map(p => ({ ...p, archived: p.archived || Boolean(byId.get(p.parent)?.archived) }))
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  get(id) {
+    this.file(id);
+    const path = this.list().find(p => p.id === id);
+    if (!path) throw roomError('PATH_UNKNOWN', id);
+    return path;
+  }
+
+  create({ name, parent = null, looks = [], kind = 'path' } = {}) {
+    const all = this.list();
+    if (kind !== 'path' && kind !== 'mix') throw roomError('PATH_KIND_INVALID', String(kind));
+    const cleaned = cleanName(name);
+    if (parent !== null) {
+      const main = all.find(p => p.id === parent);
+      if (kind === 'mix' || !main || main.archived || main.parent || main.kind === 'mix') throw roomError('PATH_PARENT_INVALID', 'A sub path goes under an active main path.');
+    }
+    const id = `${slug(cleaned)}-${hex(3)}`;
+    // Two paths made in the same millisecond still keep their order.
+    const createdAt = new Date(Math.max(Date.now(), ...all.map(p => Date.parse(p.createdAt) + 1))).toISOString();
+    this.write(id, { name: cleaned, kind, parent, looks: this.cleanLooks(looks, { id, kind, looks: [] }, all), agents: [...AGENT_IDS], repo: null, archived: false, createdAt });
+    return this.get(id);
+  }
+
+  // Only the fields named here can change; the rest of `change` is ignored.
+  update(id, change = {}) {
+    const all = this.list();
+    const path = this.get(id);
+    const next = { ...readJson(this.file(id, 'path.json')) };
+    if (change.name !== undefined) next.name = cleanName(change.name);
+    if (change.looks !== undefined) next.looks = this.cleanLooks(change.looks, path, all);
+    if (change.agents !== undefined) {
+      if (!Array.isArray(change.agents) || !change.agents.every(a => AGENT_IDS.includes(a))) throw roomError('PATH_AGENTS_INVALID');
+      next.agents = AGENT_IDS.filter(a => change.agents.includes(a));
+    }
+    if (change.repo !== undefined) next.repo = change.repo === null ? null : resolveDebateFolder(change.repo, this.settings);
+    if (change.archived !== undefined) {
+      if (typeof change.archived !== 'boolean') throw roomError('PATH_ARCHIVED_INVALID');
+      next.archived = change.archived;
+    }
+    this.write(id, next);
+    return this.get(id);
+  }
+
+  remove(id) {
+    const path = this.get(id);
+    const others = this.list().filter(p => p.id !== id);
+    if (!path.archived) throw roomError('PATH_NOT_ARCHIVED', 'Archive this path before deleting it.');
+    if (others.some(p => p.parent === id)) throw roomError('PATH_HAS_CHILDREN', 'Delete its sub paths first.');
+    this.save(`desk: before deleting ${id}`); // its last version stays in the local history
+    for (const other of others.filter(p => p.looks.includes(id))) {
+      const saved = readJson(this.file(other.id, 'path.json'));
+      this.write(other.id, { ...saved, looks: saved.looks.filter(l => l !== id) });
+    }
+    rmSync(this.file(id), { recursive: true, force: true });
+  }
+
+  write(id, path) {
+    writeJsonAtomic(this.file(id, 'path.json'), path);
+  }
+
+  // A look that points at a path archived meanwhile may stay: it counts again once that path is restored.
+  cleanLooks(value, path, all) {
+    const looks = Array.isArray(value) ? [...new Set(value)] : null;
+    const valid = looks && looks.length <= MAX_LOOKS && looks.length >= (path.kind === 'mix' ? 2 : 0)
+      && looks.every(id => id !== path.id && all.some(p => p.id === id && p.kind !== 'mix' && (!p.archived || path.looks.includes(id))));
+    if (!valid) throw roomError('PATH_LOOKS_INVALID', `A path looks at up to ${MAX_LOOKS} other active paths; a mix needs at least two.`);
+    return looks;
+  }
+
+  // What a path reads besides itself: its own sub paths and the paths it looks at. Their own looks do not come along.
+  sources(id) {
+    const path = this.get(id);
+    return this.list().filter(p => !p.archived && (p.parent === id || path.looks.includes(p.id)));
+  }
+
+  // The AIs that every path in the answer allows.
+  readers(id) {
+    const involved = [this.get(id), ...this.sources(id)];
+    return AGENT_IDS.filter(agent => involved.every(p => p.agents.includes(agent)));
+  }
+
+  notes(id) {
+    this.get(id);
+    const file = this.file(id, 'notes.md');
+    const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
+    return { text, version: versionOf(text) };
+  }
+
+  // version: what the writer last read. A stale one is refused, so two hands never overwrite each other silently.
+  writeNotes(id, text, version) {
+    if (typeof text !== 'string') throw roomError('NOTES_INVALID');
+    if (this.notes(id).version !== version) throw roomError('NOTES_CHANGED', 'These notes changed since you opened them.');
+    const clean = text.replace(/\r\n?/g, '\n');
+    if (clean.length > MAX_NOTES) throw roomError('NOTES_TOO_LONG', `Notes hold up to ${MAX_NOTES} characters.`);
+    writeFileAtomic(this.file(id, 'notes.md'), clean);
+    return this.notes(id);
+  }
+
+  // False when the notes already hold this line.
+  addNote(id, line) {
+    const { text, version } = this.notes(id);
+    if (text.split('\n').includes(`- ${line}`)) return false;
+    this.writeNotes(id, `${text}${text && !text.endsWith('\n') ? '\n' : ''}- ${line}\n`, version);
+    return true;
+  }
+
+  // False when the owner already edited it away.
+  dropNote(id, line) {
+    const { text, version } = this.notes(id);
+    const lines = text.split('\n');
+    const at = lines.lastIndexOf(`- ${line}`);
+    if (at < 0) return false;
+    this.writeNotes(id, lines.toSpliced(at, 1).join('\n'), version);
+    return true;
+  }
+
+  // Messages, oldest first, with later action marks folded in. A line cut off by a crash is skipped.
+  // shortcut: reads the whole chat file each time; add an index when a chat passes a few thousand messages.
+  chat(id) {
+    this.get(id);
+    const file = this.file(id, 'chat.jsonl');
+    const messages = new Map();
+    for (const line of existsSync(file) ? readFileSync(file, 'utf8').split('\n') : []) {
+      let entry = null;
+      try { entry = JSON.parse(line); } catch { continue; }
+      if (entry?.mark) {
+        const { mark, n, ...change } = entry;
+        const action = messages.get(mark)?.actions?.find(a => a.n === n);
+        if (action) Object.assign(action, change);
+      } else if (entry?.id) messages.set(entry.id, entry);
+    }
+    return [...messages.values()];
+  }
+
+  append(id, entry) {
+    const message = { id: `m-${hex(6)}`, at: new Date().toISOString(), ...entry };
+    this.addLine(id, message);
+    return message;
+  }
+
+  // Changes one action of one message, by adding a line: chat files only ever grow.
+  mark(id, messageId, n, change) {
+    const find = () => this.chat(id).find(m => m.id === messageId);
+    if (!find()?.actions?.some(a => a.n === n)) throw roomError('ACTION_UNKNOWN');
+    this.addLine(id, { mark: messageId, n, ...change });
+    return find();
+  }
+
+  // The line break comes first, so a line cut off by a crash never swallows the next one.
+  addLine(id, value) {
+    this.get(id);
+    appendFileSync(this.file(id, 'chat.jsonl'), `\n${JSON.stringify(value)}`, 'utf8');
+  }
+
+  // One commit in the brain's own local history. The files are already saved, so a git problem only warns.
+  save(what) {
+    const { brainRoot } = this.settings;
+    try {
+      if (existsSync(join(brainRoot, '.git'))) commitAll(brainRoot, what);
+      else if (existsSync(brainRoot)) initRepo(brainRoot, what);
+    } catch (error) {
+      console.warn(`Desk: history was not saved (${error.message}).`);
+    }
+  }
+}
