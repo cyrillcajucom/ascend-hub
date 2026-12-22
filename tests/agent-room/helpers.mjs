@@ -1,10 +1,11 @@
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DEFAULT_MODELS } from '../../scripts/agent-room/models.mjs';
 
 export function testSettings(buildsRoot) {
   return {
-    buildsRoot, maxDiscussTurns: 6, timeouts: { chat: 1000, build: 1000 },
+    buildsRoot, brainRoot: join(buildsRoot, '..', 'brain'), models: DEFAULT_MODELS, debateFolders: [], maxDiscussTurns: 6, timeouts: { chat: 1000, build: 1000 },
     agents: {
       codex: { command: 'fake-codex', prefixArgs: [], model: 'm' },
       claude: { command: 'fake-claude', prefixArgs: [] },
@@ -18,7 +19,8 @@ export function tempRoom() {
   return { dataDir: join(base, 'data'), buildsRoot: join(base, 'builds') };
 }
 
-export const stageOf = prompt => /^Room stage: (\w+)/.exec(prompt)[1];
+// null for a Desk chat, whose prompts have no stage.
+export const stageOf = prompt => /^Room stage: (\w+)/.exec(prompt)?.[1] ?? null;
 
 // respond({ agent, mode, stage, prompt, cwd, signal, emit }) -> { text, files?, ok?, aborted? } (may be async)
 // emit(event) feeds a stream event to the session, like a CLI printing it mid-turn.
