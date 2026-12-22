@@ -60,7 +60,7 @@
 .desk-chip { display: inline-flex; align-items: center; gap: 8px; padding: 3px 5px 3px 9px; font-size: 12.5px; background: var(--paper-light); border: 2px solid #000; border-radius: 5px; }
 .desk-chip.is-undone { text-decoration: line-through; color: var(--on-paper-muted); }
 .desk-chip.is-refused { background: var(--highlight); }
-.room-app.desk-app .desk-chip button { padding: 1px 8px; font-size: 12px; font-weight: 700; background: var(--sand); box-shadow: none; }
+.room-app.desk-app .desk-chip button { flex: none; padding: 1px 8px; font-size: 12px; font-weight: 700; background: var(--sand); box-shadow: none; }
 .room-app.desk-app .desk-chip button:hover:not(:disabled) { transform: none; background: var(--accent); color: var(--accent-ink); }
 .desk-thinking { margin: 0; display: flex; align-items: center; gap: 8px; color: var(--on-page-muted); }
 
