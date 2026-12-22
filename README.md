@@ -24,6 +24,7 @@ Codex, Claude and Antigravity plan, build, review and merge as a team in the Age
 - [Requirements](#requirements)
 - [Quick start](#quick-start)
 - [One-click desktop launcher](#one-click-desktop-launcher-windows)
+- [Using the Desk](#using-the-desk)
 - [Using the Agent Room](#using-the-agent-room)
 - [Status shelf setup](#status-shelf-setup)
 - [Media setup](#media-setup)
@@ -78,6 +79,10 @@ Everything runs on your own computer and listens on `127.0.0.1` only.
 - A **Limits** pill on the home screen names your fullest window, for example `Claude weekly 82%`.
 - Open it for a 5-hour and a weekly bar per agent, each with its reset countdown and the age of the reading. Bars turn amber at 70% and red at 90%.
 - **Refresh limits** re-reads Codex's own session log (free) and runs one tiny Claude turn, at most once a minute. Antigravity's CLI does not report limits.
+
+### The Desk (`/desk`)
+
+One chat per part of your life or work, answered by your own Codex, Claude and Gemini subscriptions. You add every path yourself, as a main path or a sub path, and each one keeps its own notes and chat. A path can look at another one without changing it, and a mix reads several at once. See [Using the Desk](#using-the-desk).
 
 ### Agent Room (`/room`)
 
@@ -238,6 +243,24 @@ Install the desktop shortcuts once, from Windows PowerShell, with your own paths
 
 Then double-click **Ascend Hub** on the desktop. Closing the launcher window hides it to the tray, where the agent room keeps running; **Quit** stops Hub and the Agent Room (it asks first while a session runs). After updating Hub, run the installer again (or restart the launcher from this checkout) so the installed launcher gets the tray remote. See [desktop/README.md](desktop/README.md) for every option.
 
+## Using the Desk
+
+Open **Desk** on the home page or in the Agent Room. It starts empty.
+
+1. **New path**: give it a name and choose *as a main path* or *under* another one.
+2. **Chat**: each path knows only its own chat and notes. When you tell it something worth keeping, it saves a note and shows it under the answer, where you can undo it. Everything else it suggests, such as a new path, waits for your click.
+3. **Can look at** (right column): tick the paths it may read. A main path always reads its own sub paths. Looking is read-only, and it goes one step: what the other path looks at does not come along.
+4. **Mix**: tick two or more paths and get one chat that reads them all.
+5. **AIs allowed to read this**: untick an AI to keep a path away from it. When a path reads another one, only the AIs that both allow can answer.
+6. **Project folder**: a folder the AIs may read when they answer in that path.
+7. **Show map**: every path, what belongs where, and what looks at what.
+
+**Which AI answers.** Leave the choice on *Auto*: a short, simple question goes to a small model, and a long one, or one that needs other paths or a project folder, to a stronger one. *Quick*, *Normal* and *Hard* choose the strength for one message. If an AI is at its limit, signed out or does not answer, the next allowed one takes over, and the line under the answer says so. Gemini starts every MCP server of your Antigravity setup for each answer, so it can take half a minute or more; the `models` setting changes who is asked first.
+
+**Where it is kept.** Plain files in the brain folder (`D:\ascend-brain` by default), one folder per path: `path.json`, `notes.md` and `chat.jsonl`. Hub makes the folder when you add the first path, and saves each change to a local git history there. It never uploads that folder. Archived paths can be restored. A deleted path is gone from the Desk, but older versions stay in that local history.
+
+The Desk has no reminders yet, and it says so when you ask for one.
+
 ## Using the Agent Room
 
 1. Open **http://127.0.0.1:5173/room**, or click the *Agent Room* window in the middle of the shelf. The window shows three little TVs and the same headline the room's TVs use: "ALL QUIET" with how many agents are ready, the agent at work (for example "CLAUDE · CODING"), or "NEEDS YOU" with what to approve; "ROOM CLOSED" means the room process is not running. Wait until all three agents show as ready.
@@ -341,7 +364,9 @@ Optional overrides of the defaults in `scripts/agent-room/agents.mjs`:
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `buildsRoot` | `D:\ascend-builds` | Where new projects and session worktrees are created. Also set by `ASCEND_BUILDS_ROOT`. |
-| `debateFolders` | the three Ascend repos | Folders that debates may read and repo sessions may branch from. |
+| `brainRoot` | `D:\ascend-brain` | Where the Desk keeps its paths, notes and chats. Also set by `ASCEND_BRAIN_ROOT`. |
+| `models` | see `scripts/agent-room/models.mjs` | The models the Desk uses, per level. The AIs you name are asked first, in your order: `{ "quick": { "codex": { "model": "gpt-5.6-luna", "effort": "low" } } }` asks Codex first for simple questions. |
+| `debateFolders` | the three Ascend repos | Folders that debates may read and repo sessions may branch from. A path on the Desk can use the same folders. |
 | `checks` | per repo | Suggested check command for each repo. |
 | `timeouts` | chat 3 min, build 15 min, debate 10 min, check 15 min | Time limit per agent turn or check run, in milliseconds, from 1,000 to 14,400,000 (4 hours). A value outside that range keeps its default and the room logs a warning. |
 | `notify` | off | Phone pushes through [ntfy](https://ntfy.sh): `{ "ntfy": "https://ntfy.sh/<private-topic>" }`, or a self-hosted server's topic URL. The room posts once each time a gate opens or a session pauses. The project name and gate summary go to that server, so pick a long, random topic. Add `"answer": true` to answer gates from the phone (below); the room then polls a second topic, `"reply"`, by default the push topic with `-reply` added. |
@@ -407,6 +432,7 @@ desktop/tests/Test-SessionReplacement.ps1
 | Path | Contents |
 | --- | --- |
 | `app/` | Pages and API routes: home, `/room`, the status and room proxies, media APIs |
+| `app/desk/` | The Desk: path tree, chat, notes, mix and map |
 | `app/room/` | Agent Room UI: deck, workflow, gates, start form, limits, session history, themes |
 | `scripts/agent-room/` | Agent Room server: sessions, prompts, git work, checks, quota, memory |
 | `scripts/status-adapters/` | CLI status wrappers, hooks and reporters |
@@ -422,6 +448,7 @@ desktop/tests/Test-SessionReplacement.ps1
 - Hub and the Agent Room listen on `127.0.0.1` only. Room requests need a bearer token, and Hub refuses requests whose host is not loopback, which blocks DNS-rebinding attacks.
 - Browser code never receives the Shelf read credential, producer credentials or the room token.
 - Repo sessions work in separate git worktrees. The room never edits your checkout, and a merge is fast-forward only.
+- The Desk sends your message, the path's notes and recent chat, and those of the paths it may read, to the company of the AI that answers: OpenAI, Anthropic or Google. The AIs answer read-only, but their tools can technically read other files on this PC, so *AIs allowed* decides what Hub hands over and is not a wall around your disk. Do not put anything there that the company it belongs to would not allow.
 - Agent turns run with each CLI's own permission mode: read-only for discussion, planning, review and debates, edit mode only for coding in the session folder. Git hooks and signing are disabled for the room's own git calls.
 - The room watches every shell command an agent reports and kills the turn on pushes, hard resets, `git clean -f`, branch deletes, `npm publish` and recursive deletes of the session folder, its `.git` or anything outside it. It sees a command when the CLI reports it, so a very fast command may already have run; the per-task commits and fast-forward-only merges remain the real safety net.
 - Status reporters send lifecycle metadata only, never prompts, responses, transcripts, code, terminal output or raw errors.
