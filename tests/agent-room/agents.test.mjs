@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { CLAUDE_ALLOWED_TOOLS, buildInvocation, defaultSettings, mergeSettings, runTurn } from '../../scripts/agent-room/agents.mjs';
+import { withModel } from '../../scripts/agent-room/models.mjs';
 
 const fake = fileURLToPath(new URL('./fixtures/fake-cli.mjs', import.meta.url));
 const cwd = mkdtempSync(join(tmpdir(), 'ascend-room-agents-'));
@@ -121,4 +122,19 @@ test('runTurn streams Codex events but still reads its reply from the -o file', 
     { cwd, timeoutMs: 20_000, onEvent: e => events.push(e) });
   assert.ok(res.text.startsWith('ECHO:SUBAGENT hi|'), res.text);
   assert.deepEqual(events.map(e => `${e.type}:${e.item?.tool}`), ['item.started:wait', 'item.completed:wait']);
+});
+
+test('a turn can set the model and the effort', () => {
+  const s = defaultSettings({ APPDATA: 'C:\\A', LOCALAPPDATA: 'C:\\L' });
+  const opts = settings => ({ cwd: 'D:\\p', settings, outFile: 'D:\\o.txt' });
+  assert.deepEqual(buildInvocation('codex', 'read', 'hi', opts(withModel(s, 'codex', { model: 'm1', effort: 'low' }))).args.slice(1, 6), ['exec', '-m', 'm1', '-c', 'model_reasoning_effort=low']);
+  assert.deepEqual(buildInvocation('agy', 'read', 'hi', opts(withModel(s, 'agy', { model: 'g1' }))).args.slice(-3), ['--model', 'g1', '--print=hi']);
+});
+
+test('settings name the brain folder and the model table', () => {
+  assert.equal(defaultSettings({}).brainRoot, 'D:\\ascend-brain');
+  assert.equal(defaultSettings({ ASCEND_BRAIN_ROOT: 'E:\\b' }).brainRoot, 'E:\\b');
+  const merged = mergeSettings(defaultSettings({}), { models: { quick: { codex: { model: 'x' } } } });
+  assert.equal(merged.models.quick.codex.model, 'x');
+  assert.equal(merged.models.hard.claude.model, 'opus');
 });

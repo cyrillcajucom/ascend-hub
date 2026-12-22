@@ -12,7 +12,7 @@ import { AGENT_NAMES, buildPrompt } from './prompts.mjs';
 import { attention, GATES } from './attention.mjs';
 import { cleanLimits, DEFAULT_LIMITS, sessionLimitHit } from './limits.mjs';
 import { addNotes, memoryKey, readMemory, splitProposal } from './memory.mjs';
-import { claudeQuota, latestCodexQuota, NEAR_FULL, retryTime } from './quota.mjs';
+import { claudeQuota, fullness, latestCodexQuota, NEAR_FULL, retryTime } from './quota.mjs';
 import { activeRoleSets, installSkills } from './skills.mjs';
 import { recordOffers, recordRead } from './skill-usage.mjs';
 import { attachmentLines, cleanAttachments, copyAttachments, saveAttachments, taskReferences } from './attachments.mjs';
@@ -1390,12 +1390,8 @@ export class RoomSession {
     return this.kick();
   }
 
-  // How full an agent's fullest subscription window is, from the room's quota record; a window whose reset has passed,
-  // or an agent with no reading (Antigravity reports none), counts as empty.
   fullness(agent) {
-    const q = this.quotaOf?.(agent);
-    const live = [q?.fiveHour, q?.weekly].filter(w => typeof w?.usedPercent === 'number' && !(w.resetsAt && Date.parse(w.resetsAt) <= Date.now()));
-    return Math.max(0, ...live.map(w => w.usedPercent));
+    return fullness(this.quotaOf?.(agent));
   }
 
   // Limit-aware assignment: a task whose coder has used 90% or more of a window moves, before it runs, to the coder with

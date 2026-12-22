@@ -3,6 +3,7 @@ import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseJsonLine, streamResultText } from './events.mjs';
 import { claudeMcp, cleanConnectors, codexMcp } from './connectors.mjs';
+import { cleanModelTable, DEFAULT_MODELS } from './models.mjs';
 import { cleanNotify } from './notify.mjs';
 import { roomError } from './paths.mjs';
 
@@ -12,6 +13,9 @@ export function defaultSettings(env = process.env) {
   const npmModules = join(env.APPDATA ?? '', 'npm', 'node_modules');
   return {
     buildsRoot: env.ASCEND_BUILDS_ROOT ?? 'D:\\ascend-builds',
+    // The Desk's paths, notes and chats: plain files, one folder per path.
+    brainRoot: env.ASCEND_BRAIN_ROOT ?? 'D:\\ascend-brain',
+    models: DEFAULT_MODELS,
     maxDiscussTurns: 6,
     debateFolders: ['D:\\ascend_hub', 'D:\\ascend-core', 'D:\\ascend-vision'],
     // Codex keeps its rate-limit windows in its session logs; only that field is ever read.
@@ -57,6 +61,7 @@ export function mergeSettings(base, override = {}, warn = console.warn) {
     timeouts: cleanTimeouts(base.timeouts, override.timeouts, warn),
     notify: cleanNotify(override.notify, warn),
     connectors: cleanConnectors(override.connectors, warn),
+    models: cleanModelTable(override.models, warn),
     agents: Object.fromEntries(Object.entries(base.agents).map(([id, agent]) => [id, { ...agent, ...override.agents?.[id] }])),
   };
 }
@@ -72,7 +77,7 @@ export function buildInvocation(agentId, mode, prompt, { cwd, settings, outFile,
     // Codex has no working switch for sub-agents (--disable multi_agent still spawned them in the spike).
     return {
       command: agent.command,
-      args: [...agent.prefixArgs, 'exec', '-m', agent.model, '--sandbox', edit ? 'workspace-write' : 'read-only', '--skip-git-repo-check', '--json', '-C', cwd, '-o', outFile,
+      args: [...agent.prefixArgs, 'exec', '-m', agent.model, ...(agent.effort ? ['-c', `model_reasoning_effort=${agent.effort}`] : []), '--sandbox', edit ? 'workspace-write' : 'read-only', '--skip-git-repo-check', '--json', '-C', cwd, '-o', outFile,
         ...codexMcp(connectors, settings.envFile), '-'],
       stdin: prompt,
       outFile,
@@ -96,7 +101,7 @@ export function buildInvocation(agentId, mode, prompt, { cwd, settings, outFile,
     };
   }
   // agy does not read the prompt from stdin; it must be attached to --print. Its stream-json carries tool calls and the reply.
-  return { command: agent.command, args: [...agent.prefixArgs, '--mode', edit ? 'accept-edits' : 'plan', '--output-format', 'stream-json', ...addDirs.map(d => `--add-dir=${d}`), `--print=${prompt}`], stdin: null, outFile: null, stream: 'agy' };
+  return { command: agent.command, args: [...agent.prefixArgs, '--mode', edit ? 'accept-edits' : 'plan', '--output-format', 'stream-json', ...addDirs.map(d => `--add-dir=${d}`), ...(agent.model ? ['--model', agent.model] : []), `--print=${prompt}`], stdin: null, outFile: null, stream: 'agy' };
 }
 
 export function killTree(child) {

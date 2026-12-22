@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { claudeQuota, codexQuotaFromLog, latestCodexQuota, quotaWarning } from '../../scripts/agent-room/quota.mjs';
+import { claudeQuota, codexQuotaFromLog, fullness, latestCodexQuota, quotaWarning, retryTime } from '../../scripts/agent-room/quota.mjs';
 
 const CLAUDE_EVENT = {
   type: 'rate_limit_event',
@@ -137,4 +137,20 @@ test('Refresh re-reads the Codex log for free and probes Claude at most once a m
   } finally {
     await room.close();
   }
+});
+
+test('a limit that says how long it lasts is waited out exactly', () => {
+  const now = Date.parse('2026-12-22T10:00:00Z');
+  const wait = text => (Date.parse(retryTime(text, null, now)) - now) / 1000 - 60;
+  assert.equal(wait('429 Individual quota reached. Resets in 22m40s'), 22 * 60 + 40);
+  assert.equal(wait('quota reached, resets in 1h5m.'), 65 * 60);
+  assert.equal(wait('resets in 45s'), 45);
+  assert.equal(wait('resets in a while'), 9 * 60, 'without a time it falls back to ten minutes');
+});
+
+test('fullness is the fuller live window; a window that has reset counts as empty', () => {
+  const now = Date.parse('2026-12-22T10:00:00Z');
+  assert.equal(fullness(null, now), 0);
+  assert.equal(fullness({ fiveHour: { usedPercent: 20, resetsAt: null }, weekly: { usedPercent: 60, resetsAt: '2026-12-23T00:00:00Z' } }, now), 60);
+  assert.equal(fullness({ fiveHour: { usedPercent: 99, resetsAt: '2026-12-22T09:00:00Z' }, weekly: { usedPercent: 10, resetsAt: null } }, now), 10);
 });

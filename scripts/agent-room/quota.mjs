@@ -67,6 +67,13 @@ export function latestCodexQuota(home) {
   }
 }
 
+// How full an agent's fullest subscription window is; a window whose reset has passed, or an agent with no reading
+// (Antigravity reports none), counts as empty.
+export function fullness(quota, now = Date.now()) {
+  const live = [quota?.fiveHour, quota?.weekly].filter(w => typeof w?.usedPercent === 'number' && !(w.resetsAt && Date.parse(w.resetsAt) <= now));
+  return Math.max(0, ...live.map(w => w.usedPercent));
+}
+
 const RETRY_FALLBACK_MS = 10 * 60_000;
 
 // The next time the local clock reads "resets 4pm" / "resets 11:40pm" after now.
@@ -80,14 +87,22 @@ function nextClockTime(text, now) {
   return at.getTime();
 }
 
-// When a rate-limited agent may try again, a minute after: the epoch in the error ("...limit reached|1792000000"); else the
-// latest reset of its full windows (all of them must clear); else the clock time in the error; else in ten minutes.
+// When the wait in the error ("Resets in 22m40s") is over.
+function waitTime(text, now) {
+  const wait = /resets\s+in\s+((?:\d+\s*[dhms]\s*)+)/i.exec(text)?.[1];
+  if (!wait) return null;
+  const seconds = { d: 86_400, h: 3600, m: 60, s: 1 };
+  return now + [...wait.matchAll(/(\d+)\s*([dhms])/gi)].reduce((sum, [, n, unit]) => sum + Number(n) * seconds[unit.toLowerCase()] * 1000, 0);
+}
+
+// When a rate-limited agent may try again, a minute after: the epoch in the error ("...limit reached|1792000000") or the wait it
+// names; else the latest reset of its full windows (all of them must clear); else the clock time in the error; else in ten minutes.
 export function retryTime(errorText, quota, now = Date.now()) {
   const text = String(errorText ?? '');
   const future = t => (t > now ? t : null);
   const epoch = /\|(\d{10})\b/.exec(text);
   const full = [quota?.fiveHour, quota?.weekly].filter(w => w?.usedPercent >= 95 && w.resetsAt).map(w => Date.parse(w.resetsAt)).filter(t => t > now);
-  const at = (epoch && future(Number(epoch[1]) * 1000)) ?? (full.length ? Math.max(...full) : null) ?? nextClockTime(text, now);
+  const at = (epoch && future(Number(epoch[1]) * 1000)) ?? waitTime(text, now) ?? (full.length ? Math.max(...full) : null) ?? nextClockTime(text, now);
   return new Date(at ? at + 60_000 : now + RETRY_FALLBACK_MS).toISOString();
 }
 
