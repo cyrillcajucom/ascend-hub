@@ -1,7 +1,8 @@
 /* The Desk: a chat per path. It uses the Agent Room's themes and layout classes (room.css, imported before this file). */
 /* On the home page: a pill just above the Limits one (.limits-home). */
 .home-desk-link { position: fixed; left: 16px; bottom: 56px; z-index: 899; font-family: var(--mono), "IBM Plex Mono", monospace; color: #f3e6d4; text-decoration: none; }
-.agent-room.room-app.desk-app { grid-template-columns: 260px minmax(0, 1fr); }
+.agent-room.room-app.desk-app { grid-template-columns: 260px minmax(0, 1fr) 320px; }
+.agent-room.room-app.desk-app.is-bare { grid-template-columns: 260px minmax(0, 1fr); }
 .desk-app .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .desk-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .desk-left { gap: 10px; }
@@ -24,6 +25,21 @@
 .desk-node-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .desk-node.is-top .desk-node-name { font-weight: 700; }
 .desk-dot { width: 11px; height: 11px; flex: none; border: 2px solid #000; border-radius: 3px; }
+.room-app.desk-app .desk-pick { display: flex; align-items: center; gap: 9px; padding: 6px 8px; border: 2px solid transparent; color: var(--deep-text); cursor: pointer; }
+.desk-pick-hint { margin: 0; font-size: 12.5px; color: var(--deep-muted); }
+.desk-left .agent-room-error { color: var(--deep-text); font-weight: 700; }
+.desk-archived { margin-top: 14px; color: var(--deep-muted); }
+.desk-archived summary { padding: 4px; cursor: pointer; font-size: 13px; }
+.desk-archived ul { list-style: none; margin: 0; padding: 0; }
+.desk-archived li { padding: 4px 0; }
+.desk-archived .desk-row { padding: 0 8px; }
+.desk-dialog { margin: auto; width: min(440px, calc(100vw - 32px)); padding: 18px; background: var(--paper); color: var(--ink); border: 2px solid #000; border-radius: 5px; box-shadow: 4px 4px 0 0 #000; }
+.desk-dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
+.desk-dialog form, .desk-dialog label { display: flex; flex-direction: column; gap: 10px; }
+.desk-dialog label { display: block; } .desk-dialog label [data-slot="input"] { margin-top: 6px; }
+.desk-dialog h2 { margin: 0; font: 700 19px/1.2 var(--display), sans-serif; overflow-wrap: anywhere; }
+.desk-dialog p { margin: 0; }
+.desk-dialog .desk-row { justify-content: flex-end; }
 .desk-count { padding: 2px 6px; font-size: 11px; font-weight: 700; line-height: 1; background: var(--accent); color: var(--accent-ink); border: 2px solid #000; border-radius: 9px; }
 .desk-node-busy { width: 9px; height: 9px; flex: none; border-radius: 50%; background: var(--accent); animation: desk-pulse 1.2s ease-in-out infinite; }
 @keyframes desk-pulse { 50% { opacity: .25; } }
@@ -54,12 +70,45 @@
 .desk-app .desk-composer textarea:focus-visible { outline: none; }
 .desk-app .desk-composer textarea::placeholder { color: var(--on-paper-muted); opacity: 1; }
 
+/* Right: about this path. */
+.desk-about .agent-room-section-body { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.desk-about .agent-room-section-body > :is([data-slot="textarea"], [data-slot="native-select-wrapper"], form, .desk-newer) { width: 100%; }
+.desk-about .agent-room-check { overflow-wrap: anywhere; } .desk-about .agent-room-check small { color: var(--on-paper-muted); }
+.desk-about .desk-notes { min-height: 130px; max-height: 420px; field-sizing: content; resize: vertical; }
+.desk-newer { padding: 8px 10px; background: var(--highlight); border: 2px solid #000; border-radius: 5px; font-size: 12.5px; }
+.desk-newer p { margin: 0 0 6px; } .desk-newer pre { margin: 0; max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.desk-about > .desk-about-error { padding: 8px 10px; background: var(--paper); border: 2px solid #000; border-radius: 5px; }
+.desk-grow { flex: 1; min-width: 0; }
+.desk-about form.desk-row { flex-wrap: nowrap; }
+.desk-app .desk-about-button, .desk-app .desk-about-close { display: none; }
+
+/* The map. */
+.desk-map { flex: 1; min-height: 0; overflow: auto; padding: 20px; }
+.desk-map-in { position: relative; }
+.desk-map-in svg { position: absolute; inset: 0; overflow: visible; pointer-events: none; }
+.desk-map-in path { fill: none; stroke: var(--on-page-muted); stroke-width: 2; }
+.desk-map-in path.is-looks { stroke: var(--accent); stroke-dasharray: 6 5; }
+.desk-map-in marker path { fill: var(--accent); stroke: none; }
+.room-app.desk-app button.desk-box { position: absolute; display: flex; align-items: center; gap: 8px; padding: 2px 10px; text-align: left; font-size: 13.5px; font-weight: 700; line-height: 1.2; }
+.room-app.desk-app button.desk-box:hover:not(:disabled), .room-app.desk-app button.desk-box[aria-current="page"] { transform: none; background: var(--accent); color: var(--accent-ink); }
+.desk-box > span:last-child { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.desk-legend { flex: none; margin: 0; padding: 0 20px 16px; display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 12.5px; color: var(--on-page-muted); }
+.desk-legend i { display: inline-block; width: 26px; margin-right: 6px; vertical-align: middle; border-top: 2px solid var(--on-page-muted); }
+.desk-legend i.is-looks { border-top: 2px dashed var(--accent); }
+
+/* Narrow windows: About becomes a panel over the page, and the map takes the whole width. */
 @media (max-width: 1100px) {
-  .agent-room.room-app.desk-app { grid-template-columns: 232px minmax(0, 1fr); height: 100vh; height: 100dvh; overflow: hidden; }
+  .agent-room.room-app.desk-app, .agent-room.room-app.desk-app.is-bare { grid-template-columns: 232px minmax(0, 1fr); height: 100vh; height: 100dvh; overflow: hidden; }
   .desk-left { border-right: 2px solid #000; border-bottom: 0; }
+  .desk-app .desk-about-button, .desk-app .desk-about-close { display: inline-flex; }
+  .desk-about { display: none; position: fixed; z-index: 5; top: 0; right: 0; bottom: 0; width: min(330px, 90vw); overflow-y: auto; background: var(--page); border-left: 2px solid #000; box-shadow: -8px 0 24px rgba(0, 0, 0, 0.6); }
+  .desk-about.is-open { display: flex; }
+  .desk-about-close { align-self: flex-end; }
+  .agent-room.room-app.desk-app.is-map { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+  .is-map .desk-left, .desk-app.is-map .desk-about-button { display: none; }
 }
 @media (max-width: 640px) {
-  .agent-room.room-app.desk-app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .agent-room.room-app.desk-app:not(.is-map) { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .desk-left { max-height: 42vh; border-right: 0; border-bottom: 2px solid #000; }
   .desk-chat { padding: 14px; }
   .desk-msg { max-width: 92%; }

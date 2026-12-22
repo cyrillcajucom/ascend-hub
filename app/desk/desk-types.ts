@@ -14,6 +14,7 @@ export type PathInfo = {
 };
 // waiting: how many suggestions in its chat wait for the owner.
 export type DeskPath = PathInfo & { readers: AgentId[]; waiting: number; thinking: Thinking | null };
+export type Notes = { text: string; version: string };
 export type OpenPath = {
-  path: PathInfo; sources: { id: string; name: string }[]; readers: AgentId[]; notes: { text: string; version: string }; messages: DeskMessage[]; thinking: Thinking | null;
+  path: PathInfo; sources: { id: string; name: string }[]; readers: AgentId[]; notes: Notes; messages: DeskMessage[]; thinking: Thinking | null;
 };

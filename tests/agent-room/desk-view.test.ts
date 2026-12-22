@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { DeskMessage, DeskPath } from "../../app/desk/desk-types";
-import { answeredBy, treeOf, unanswered } from "../../app/desk/desk-view";
+import { answeredBy, mapLayout, mixName, treeOf, unanswered } from "../../app/desk/desk-view";
 
 const path = (id: string, over: Partial<DeskPath> = {}): DeskPath => ({
   id, name: id, kind: "path", parent: null, looks: [], agents: ["codex", "claude", "agy"], repo: null, archived: false, createdAt: "", readers: [], waiting: 0, thinking: null, ...over,
@@ -50,4 +50,34 @@ test("a question is unanswered only when nobody is on it", () => {
   assert.equal(unanswered([you, failed], null), true);
   assert.equal(unanswered([you, failed], thinking), false);
   assert.equal(unanswered([you, base], null), false);
+});
+
+test("the map places every active path without overlaps and draws what belongs and what looks", () => {
+  const paths = [path("work"), path("tasks", { parent: "work" }), path("projects"), path("hub", { parent: "projects", looks: ["tasks", "old"] }),
+    path("mix", { kind: "mix", looks: ["work", "hub"] }), path("old", { archived: true })];
+  const { boxes, lines, width, height } = mapLayout(paths);
+  assert.deepEqual(boxes.map(b => b.id).sort(), ["hub", "mix", "projects", "tasks", "work"]);
+  for (const a of boxes) {
+    assert.ok(a.x >= 0 && a.y >= 0 && a.x + 164 <= width && a.y + 46 <= height, `${a.id} is inside the map`);
+    for (const b of boxes) if (a !== b) assert.ok(Math.abs(a.x - b.x) >= 164 || Math.abs(a.y - b.y) >= 46, `${a.id} and ${b.id} do not overlap`);
+  }
+  assert.deepEqual(lines, [
+    { from: "tasks", to: "work", kind: "belongs" }, { from: "hub", to: "projects", kind: "belongs" },
+    { from: "hub", to: "tasks", kind: "looks" }, { from: "mix", to: "work", kind: "looks" }, { from: "mix", to: "hub", kind: "looks" },
+  ]);
+  assert.deepEqual(mapLayout([]).boxes, []);
+});
+
+test("many paths still do not overlap on the map", () => {
+  const paths = Array.from({ length: 6 }, (_, m) => [path(`m${m}`), ...Array.from({ length: m }, (_, s) => path(`m${m}s${s}`, { parent: `m${m}` }))]).flat();
+  const { boxes } = mapLayout([...paths, ...[0, 1, 2].map(n => path(`x${n}`, { kind: "mix", looks: ["m0", "m1"] }))]);
+  assert.equal(boxes.length, 24);
+  for (const a of boxes) for (const b of boxes) if (a !== b) assert.ok(Math.abs(a.x - b.x) >= 164 || Math.abs(a.y - b.y) >= 46, `${a.id} and ${b.id}`);
+});
+
+test("a mix is named after its paths, within the 40 characters a name may have", () => {
+  assert.equal(mixName(["Work", "Hub"]), "Work + Hub");
+  const long = mixName(["A rather long first path", "Second path", "Third"]);
+  assert.equal(long, "A rather long first path + Second path", "no loose plus at the cut");
+  assert.ok(long.length <= 40);
 });

@@ -1,11 +1,12 @@
 "use client";
 import { ChevronLeft, Plus, Users } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/neo/button";
+import { Checkbox } from "@/components/neo/checkbox";
 import { Input } from "@/components/neo/input";
 import { NativeSelect, NativeSelectOption } from "@/components/neo/native-select";
 import type { DeskPath } from "./desk-types";
-import { colorOf, treeOf } from "./desk-view";
+import { colorOf, fullName, mixName, treeOf } from "./desk-view";
 
 export type CreatePath = (body: { name: string; parent?: string; kind?: "mix"; looks?: string[] }) => Promise<string | null>;
 
@@ -49,12 +50,101 @@ function NewPath({ mains, create, onDone }: { mains: DeskPath[]; create: CreateP
   );
 }
 
+function NewMix({ picked, create, onDone }: { picked: DeskPath[]; create: CreatePath; onDone: () => void }) {
+  const [typed, setTyped] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const name = typed ?? mixName(picked.map(p => p.name));
+  const add = async () => {
+    setSaving(true);
+    const failed = await create({ name, kind: "mix", looks: picked.map(p => p.id) });
+    setSaving(false);
+    setError(failed);
+    if (!failed) onDone();
+  };
+  return (
+    <form className="desk-new" onSubmit={e => { e.preventDefault(); void add(); }}>
+      <p className="desk-pick-hint">Tick two or more paths. The mix can read them and never change them.</p>
+      <Input aria-label="Name of the mix" placeholder="Name" value={name} onChange={e => setTyped(e.target.value)} maxLength={40} required />
+      <Button type="submit" size="sm" disabled={saving || picked.length < 2 || !name.trim()}>Make the mix</Button>
+      {error && <p role="alert" className="agent-room-error">{error}</p>}
+    </form>
+  );
+}
+
+function DeletePath({ path, remove, onClose }: { path: DeskPath; remove: (name: string) => Promise<string | null>; onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [typed, setTyped] = useState("");
+  const [deleting, setDeleting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => { dialog.current?.showModal(); }, []);
+  const confirm = async () => {
+    setDeleting(true);
+    const failed = await remove(typed);
+    setDeleting(false);
+    setError(failed);
+    if (!failed) dialog.current?.close();
+  };
+  return (
+    <dialog ref={dialog} className="desk-dialog" aria-labelledby="desk-delete" onClose={onClose}>
+      <form onSubmit={e => { e.preventDefault(); void confirm(); }}>
+        <h2 id="desk-delete">Delete {path.name} for good?</h2>
+        <p>This removes the path, its notes and its chat from the Desk. It cannot be undone here. Older versions stay in the brain folder&apos;s local history on this PC.</p>
+        <label>Type <b>{path.name}</b> to delete it.<Input value={typed} onChange={e => setTyped(e.target.value)} autoComplete="off" autoFocus /></label>
+        {error && <p role="alert" className="agent-room-error">{error}</p>}
+        <div className="desk-row">
+          <Button type="button" size="sm" variant="neutral" onClick={() => dialog.current?.close()}>Cancel</Button>
+          <Button type="submit" size="sm" variant="danger" disabled={deleting || typed !== path.name}>Delete for good</Button>
+        </div>
+      </form>
+    </dialog>
+  );
+}
+
+function Archived({ archived, paths, onOpen, restore, remove }: {
+  archived: DeskPath[]; paths: DeskPath[]; onOpen: (id: string) => void; restore: (id: string) => Promise<string | null>; remove: (id: string, name: string) => Promise<string | null>;
+}) {
+  const [deleting, setDeleting] = useState<DeskPath | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <details className="desk-archived">
+      <summary>Archived ({archived.length})</summary>
+      <ul>
+        {archived.map(p => (
+          <li key={p.id}>
+            <button type="button" className="desk-node" onClick={() => onOpen(p.id)}><span className="desk-node-name">{fullName(p, paths)}</span></button>
+            <div className="desk-row">
+              {/* A sub path comes back together with its main path. */}
+              {!archived.some(o => o.id === p.parent) && <Button type="button" size="xs" variant="neutral" onClick={() => void restore(p.id).then(setError)}>Restore</Button>}
+              <Button type="button" size="xs" variant="neutral" onClick={() => setDeleting(p)}>Delete…</Button>
+            </div>
+          </li>
+        ))}
+      </ul>
+      {error && <p role="alert" className="agent-room-error">{error}</p>}
+      {deleting && <DeletePath key={deleting.id} path={deleting} remove={name => remove(deleting.id, name)} onClose={() => setDeleting(null)} />}
+    </details>
+  );
+}
+
 // The left column: every path the owner made, as main paths with their sub paths. paths is null until the room has answered.
-export function PathTree({ paths, currentId, onOpen, create }: { paths: DeskPath[] | null; currentId: string | null; onOpen: (id: string) => void; create: CreatePath }) {
+export function PathTree({ paths, currentId, onOpen, create, restore, remove }: {
+  paths: DeskPath[] | null; currentId: string | null; onOpen: (id: string) => void; create: CreatePath;
+  restore: (id: string) => Promise<string | null>; remove: (id: string, name: string) => Promise<string | null>;
+}) {
   const tree = treeOf(paths ?? []);
   const empty = paths !== null && tree.mains.length + tree.mixes.length === 0;
-  const [adding, setAdding] = useState(false);
-  const node = (path: DeskPath, top = false) => <PathNode path={path} top={top} current={path.id === currentId} onOpen={onOpen} />;
+  const [mode, setMode] = useState<"new" | "mix" | null>(null);
+  const [picked, setPicked] = useState<string[]>([]);
+  const single = tree.mains.flatMap(m => [m.path, ...m.subs]); // what a mix can be made of
+  const adding = empty || mode === "new";
+  const mixing = !empty && mode === "mix";
+  const node = (path: DeskPath, top = false) => mixing && path.kind === "path" ? (
+    <label className={`desk-node desk-pick${top ? " is-top" : ""}`}>
+      <Checkbox checked={picked.includes(path.id)} onCheckedChange={() => setPicked(ids => ids.includes(path.id) ? ids.filter(id => id !== path.id) : [...ids, path.id])} />
+      <span className="desk-node-name">{path.name}</span>
+    </label>
+  ) : <PathNode path={path} top={top} current={path.id === currentId} onOpen={onOpen} />;
   return (
     <nav className="room-left desk-left" aria-label="Paths">
       <div className="desk-row">
@@ -63,9 +153,12 @@ export function PathTree({ paths, currentId, onOpen, create }: { paths: DeskPath
         <a href="/room" className="room-left-item"><Users size={16} aria-hidden="true" /> Room</a>
       </div>
       <div className="desk-row">
-        <Button type="button" size="sm" aria-expanded={adding || empty} disabled={empty || paths === null} onClick={() => setAdding(open => !open)}><Plus aria-hidden="true" /> New path</Button>
+        <Button type="button" size="sm" aria-expanded={adding} disabled={empty || paths === null} onClick={() => setMode(m => m === "new" ? null : "new")}><Plus aria-hidden="true" /> New path</Button>
+        <Button type="button" size="sm" variant="neutral" aria-expanded={mixing} disabled={single.length < 2} title={single.length < 2 ? "A mix needs two paths" : "One chat that reads several paths"}
+          onClick={() => { setPicked([]); setMode(m => m === "mix" ? null : "mix"); }}>Mix</Button>
       </div>
-      {(adding || empty) && <NewPath mains={tree.mains.map(m => m.path)} create={create} onDone={() => setAdding(false)} />}
+      {adding && <NewPath mains={tree.mains.map(m => m.path)} create={create} onDone={() => setMode(null)} />}
+      {mixing && <NewMix picked={single.filter(p => picked.includes(p.id))} create={create} onDone={() => setMode(null)} />}
       <div className="desk-scroll">
         <ul className="desk-tree">
           {tree.mains.map(({ path, subs }) => (
@@ -81,6 +174,7 @@ export function PathTree({ paths, currentId, onOpen, create }: { paths: DeskPath
             <ul className="desk-tree">{tree.mixes.map(m => <li key={m.id}>{node(m, true)}</li>)}</ul>
           </>
         )}
+        {tree.archived.length > 0 && <Archived archived={tree.archived} paths={paths ?? []} onOpen={onOpen} restore={restore} remove={remove} />}
       </div>
     </nav>
   );
