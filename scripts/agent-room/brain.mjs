@@ -50,11 +50,16 @@ export class Brain {
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   }
 
-  get(id) {
+  // all: a list the caller already has, so one request reads the files once.
+  get(id, all = this.list()) {
     this.file(id);
-    const path = this.list().find(p => p.id === id);
+    const path = all.find(p => p.id === id);
     if (!path) throw roomError('PATH_UNKNOWN', id);
     return path;
+  }
+
+  known(id) {
+    if (!existsSync(this.file(id, 'path.json'))) throw roomError('PATH_UNKNOWN', id);
   }
 
   create({ name, parent = null, looks = [], kind = 'path' } = {}) {
@@ -75,7 +80,7 @@ export class Brain {
   // Only the fields named here can change; the rest of `change` is ignored.
   update(id, change = {}) {
     const all = this.list();
-    const path = this.get(id);
+    const path = this.get(id, all);
     const next = { ...readJson(this.file(id, 'path.json')) };
     if (change.name !== undefined) next.name = cleanName(change.name);
     if (change.looks !== undefined) next.looks = this.cleanLooks(change.looks, path, all);
@@ -119,19 +124,19 @@ export class Brain {
   }
 
   // What a path reads besides itself: its own sub paths and the paths it looks at. Their own looks do not come along.
-  sources(id) {
-    const path = this.get(id);
-    return this.list().filter(p => !p.archived && (p.parent === id || path.looks.includes(p.id)));
+  sources(id, all = this.list()) {
+    const path = this.get(id, all);
+    return all.filter(p => !p.archived && (p.parent === id || path.looks.includes(p.id)));
   }
 
   // The AIs that every path in the answer allows.
-  readers(id) {
-    const involved = [this.get(id), ...this.sources(id)];
+  readers(id, all = this.list()) {
+    const involved = [this.get(id, all), ...this.sources(id, all)];
     return AGENT_IDS.filter(agent => involved.every(p => p.agents.includes(agent)));
   }
 
   notes(id) {
-    this.get(id);
+    this.known(id);
     const file = this.file(id, 'notes.md');
     const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
     return { text, version: versionOf(text) };
@@ -168,7 +173,7 @@ export class Brain {
   // Messages, oldest first, with later action marks folded in. A line cut off by a crash is skipped.
   // shortcut: reads the whole chat file each time; add an index when a chat passes a few thousand messages.
   chat(id) {
-    this.get(id);
+    this.known(id);
     const file = this.file(id, 'chat.jsonl');
     const messages = new Map();
     for (const line of existsSync(file) ? readFileSync(file, 'utf8').split('\n') : []) {
@@ -199,7 +204,7 @@ export class Brain {
 
   // The line break comes first, so a line cut off by a crash never swallows the next one.
   addLine(id, value) {
-    this.get(id);
+    this.known(id);
     appendFileSync(this.file(id, 'chat.jsonl'), `\n${JSON.stringify(value)}`, 'utf8');
   }
 

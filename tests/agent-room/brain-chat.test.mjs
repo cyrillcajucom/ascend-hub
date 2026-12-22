@@ -247,7 +247,7 @@ test('closing stops running and waiting turns and writes nothing', async () => {
 
 test('a path deleted while an AI is thinking does not break the room', async t => {
   t.mock.method(console, 'warn', () => {});
-  const { chat, brain, tasks, ask } = desk(() => {
+  const { chat, brain, tasks } = desk(() => {
     brain.update(tasks.id, { archived: true });
     brain.remove(tasks.id);
     return { text: 'too late' };
@@ -256,7 +256,6 @@ test('a path deleted while an AI is thinking does not break the room', async t =
   await chat.settled(tasks.id);
   assert.equal(chat.busy, false);
   assert.equal(brain.list().some(p => p.id === tasks.id), false);
-  assert.equal(typeof ask, 'function');
 });
 
 test('Claude\'s limits are passed on, and history gets one commit per turn', async () => {

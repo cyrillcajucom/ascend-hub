@@ -5,6 +5,9 @@ import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildInvocation, defaultSettings, mergeSettings, runTurn as realRunTurn } from './agents.mjs';
+import { DeskChat } from './brain-chat.mjs';
+import { deskRoute } from './brain-routes.mjs';
+import { Brain } from './brain.mjs';
 import { connectorList } from './connectors.mjs';
 import { AGENT_IDS } from './parse.mjs';
 import { listDebateFolders, listRepos, resolveRepo, roomDataDir, roomError } from './paths.mjs';
@@ -168,7 +171,8 @@ function readSession(dataDir, id) {
   return { ...state, plan, active: null, attention: null, transcript: readJsonLines(join(dir, 'transcript.jsonl')).slice(-200) };
 }
 
-const STATUS_FOR = { SKILL_SCAN: 409, SKILL_EXISTS: 409, BODY_TOO_LARGE: 413, PROJECT_EXISTS: 409, SKILL_PICK: 409, SKILL_FETCH_FAILED: 502, GITHUB_FAILED: 502, REVIEW_POSTED: 409 };
+const STATUS_FOR = { SKILL_SCAN: 409, SKILL_EXISTS: 409, BODY_TOO_LARGE: 413, PROJECT_EXISTS: 409, SKILL_PICK: 409, SKILL_FETCH_FAILED: 502, GITHUB_FAILED: 502, REVIEW_POSTED: 409,
+  PATH_UNKNOWN: 404, ACTION_UNKNOWN: 404, PATH_ARCHIVED: 409, PATH_BUSY: 409, NOTES_CHANGED: 409, PATH_NOT_ARCHIVED: 409, PATH_HAS_CHILDREN: 409, NOTE_GONE: 409, NOTHING_TO_RETRY: 409, ACTION_CLOSED: 409 };
 
 // ASCEND_ROOM_IDLE_MS: how long the room waits without requests before it exits; 0 never exits.
 export function idleFromEnv(env) {
@@ -224,6 +228,12 @@ export async function startRoomServer({ dataDir, settings, runTurn = realRunTurn
   // When a Hub page last reached the room (Hub's proxy marks its requests); the launcher stops Hub after a quiet spell.
   let lastViewerAt = null;
   const queue = new RoomQueue(dataDir);
+  // The Desk's chats run beside sessions: they never take the session slot and never wait for one.
+  const brain = new Brain(settings);
+  const desk = new DeskChat({ brain, settings, runTurn, onQuota: recordQuota, stateOf: agent => agents[agent].state, quotaOf: agent => {
+    if (agent === 'codex') refreshCodexQuota();
+    return quota[agent];
+  } });
   // The queue runner: due schedules join the queue, and the next item starts once no session runs and every agent is ready.
   // A start that fails (a bad body, a missing repo) is kept with its reason and the queue moves on.
   const runQueue = () => {
@@ -263,6 +273,8 @@ export async function startRoomServer({ dataDir, settings, runTurn = realRunTurn
     try {
       const route = `${req.method} ${new URL(req.url, 'http://room').pathname}`;
       const body = req.method === 'POST' ? await readBody(req, route === 'POST /sessions' ? MAX_START_BODY : MAX_BODY) : null;
+      const answer = deskRoute({ brain, desk, settings }, req.method, new URL(req.url, 'http://room').pathname, body);
+      if (answer) return send(answer.status, answer.body);
       // The launcher's tray remote: never probes unless asked to refresh readiness that has gone stale.
       if (route === 'GET /tray') {
         const refresh = new URL(req.url, 'http://room').searchParams.get('refresh') === '1';
@@ -466,12 +478,13 @@ export async function startRoomServer({ dataDir, settings, runTurn = realRunTurn
     clearInterval(queueTimer);
     clearInterval(weeklyTimer);
     replies?.stop();
+    desk.close();
     rmSync(infoFile, { force: true });
     await new Promise(resolveClose => server.close(resolveClose));
   };
   // Queued or scheduled work keeps the room up, or nothing would start it.
   // idleMs 0: never idle out (the desktop launcher owns the room and would only start it again).
-  const idleTimer = idleMs > 0 ? setInterval(() => { if (!busy() && !queue.waiting && Date.now() - lastRequest > idleMs) void close(); }, 60_000) : null;
+  const idleTimer = idleMs > 0 ? setInterval(() => { if (!busy() && !desk.busy && !queue.waiting && Date.now() - lastRequest > idleMs) void close(); }, 60_000) : null;
   idleTimer?.unref();
 
   return { port: actualPort, token, close, getSession: () => session, pollReplies: () => replies?.poll() };

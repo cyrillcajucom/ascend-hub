@@ -26,6 +26,14 @@ export async function forwardToRoom(path: string, init: { method?: string; body?
   }
 }
 
+// The room's own path for a Desk request, or null for anything that is not one: the catch-all route must not open the rest of the room.
+const DESK_PATH = /^\/desk(?:\/paths(?:\/[a-z0-9-]+(?:\/(?:notes|chat|retry|act|delete))?)?)?$/;
+export function deskPath(url: string): string | null {
+  const { pathname } = new URL(url);
+  const path = pathname.startsWith("/api/room/") ? pathname.slice("/api/room".length) : "";
+  return DESK_PATH.test(path) ? path : null;
+}
+
 // A download from the room passed through as bytes, keeping its type and file name; errors stay JSON.
 export async function forwardFileFromRoom(path: string, timeoutMs = 60_000, conn = roomConnection()): Promise<Response> {
   if (!conn) return Response.json({ online: false, reason: "ASCEND_ROOM_TOKEN is not set in .env.local" }, { status: 503, headers: NO_STORE });
