@@ -1,0 +1,69 @@
+/* The Desk: a chat per path. It uses the Agent Room's themes and layout classes (room.css, imported before this file). */
+/* On the home page: a pill just above the Limits one (.limits-home). */
+.home-desk-link { position: fixed; left: 16px; bottom: 56px; z-index: 899; font-family: var(--mono), "IBM Plex Mono", monospace; color: #f3e6d4; text-decoration: none; }
+.agent-room.room-app.desk-app { grid-template-columns: 260px minmax(0, 1fr); }
+.desk-app .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.desk-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.desk-left { gap: 10px; }
+.desk-new { display: flex; flex-direction: column; gap: 8px; }
+.desk-new > .desk-row { flex-wrap: nowrap; }
+.desk-new [data-slot="native-select-wrapper"] { flex: 1; min-width: 0; }
+.desk-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 6px 6px 2px; }
+
+/* The tree, drawn with the same branches as the owner's notes. */
+.desk-tree, .desk-tree ul { list-style: none; margin: 0; padding: 0; }
+.desk-tree > li { margin-bottom: 8px; }
+.desk-tree ul { margin-left: 17px; }
+.desk-tree ul li { position: relative; padding: 2px 0 2px 20px; }
+.desk-tree ul li::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; border-left: 2px solid var(--deep-muted); opacity: .55; }
+.desk-tree ul li:last-child::before { bottom: auto; height: 19px; }
+.desk-tree ul li::after { content: ""; position: absolute; left: 0; top: 18px; width: 15px; border-top: 2px solid var(--deep-muted); opacity: .55; }
+.room-app.desk-app button.desk-node { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; text-align: left; border-color: transparent; background: none; color: var(--deep-text); box-shadow: none; }
+.room-app.desk-app button.desk-node:hover:not(:disabled) { transform: none; border-color: #000; background: color-mix(in srgb, var(--deep-text) 8%, transparent); }
+.room-app.desk-app button.desk-node[aria-current="page"], .room-app.desk-app button.desk-node[aria-current="page"]:hover:not(:disabled) { border-color: #000; background: var(--paper); color: var(--ink); box-shadow: 3px 3px 0 0 #000; }
+.desk-node-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.desk-node.is-top .desk-node-name { font-weight: 700; }
+.desk-dot { width: 11px; height: 11px; flex: none; border: 2px solid #000; border-radius: 3px; }
+.desk-count { padding: 2px 6px; font-size: 11px; font-weight: 700; line-height: 1; background: var(--accent); color: var(--accent-ink); border: 2px solid #000; border-radius: 9px; }
+.desk-node-busy { width: 9px; height: 9px; flex: none; border-radius: 50%; background: var(--accent); animation: desk-pulse 1.2s ease-in-out infinite; }
+@keyframes desk-pulse { 50% { opacity: .25; } }
+
+.desk-app .agent-room-title { margin: 0; overflow-wrap: anywhere; }
+.desk-app .agent-room-title small { font-size: 17px; color: var(--header-muted); }
+.desk-hint { margin: 0; padding: 20px; color: var(--on-page-muted); }
+.desk-chat > .desk-hint { padding: 0; }
+.desk-chat { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; padding: 18px 22px; }
+.desk-msg { align-self: flex-start; max-width: min(78%, 760px); padding: 9px 13px; background: var(--paper); color: var(--ink); border: 2px solid #000; border-radius: 5px; box-shadow: 3px 3px 0 0 #000; overflow-wrap: anywhere; }
+.desk-msg.is-you { align-self: flex-end; background: var(--accent); color: var(--accent-ink); }
+.desk-msg.is-hub { background: var(--sand); }
+.desk-msg > header { display: flex; align-items: baseline; gap: 12px; font-size: 12px; }
+.desk-msg > header time { margin-left: auto; font-size: 11px; opacity: .75; }
+.desk-msg > footer { margin-top: 6px; font-size: 12px; color: var(--on-paper-muted); }
+.desk-typed { margin: 2px 0 0; white-space: pre-wrap; }
+.desk-chips { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.desk-chip { display: inline-flex; align-items: center; gap: 8px; padding: 3px 5px 3px 9px; font-size: 12.5px; background: var(--paper-light); border: 2px solid #000; border-radius: 5px; }
+.desk-chip.is-undone { text-decoration: line-through; color: var(--on-paper-muted); }
+.desk-chip.is-refused { background: var(--highlight); }
+.room-app.desk-app .desk-chip button { padding: 1px 8px; font-size: 12px; font-weight: 700; background: var(--sand); box-shadow: none; }
+.room-app.desk-app .desk-chip button:hover:not(:disabled) { transform: none; background: var(--accent); color: var(--accent-ink); }
+.desk-thinking { margin: 0; display: flex; align-items: center; gap: 8px; color: var(--on-page-muted); }
+
+.desk-composer { flex: none; display: flex; align-items: flex-end; gap: 8px; margin: 0 22px 18px; padding: 8px; background: var(--paper); color: var(--ink); border: 2px solid #000; border-radius: 8px; box-shadow: 3px 3px 0 0 #000; }
+.desk-composer:focus-within { border-color: var(--accent); }
+.desk-app .desk-composer textarea { flex: 1; min-width: 0; min-height: 36px; max-height: 220px; padding: 7px 8px; font: inherit; color: inherit; background: none; border: 0; resize: none; field-sizing: content; }
+.desk-app .desk-composer textarea:focus-visible { outline: none; }
+.desk-app .desk-composer textarea::placeholder { color: var(--on-paper-muted); opacity: 1; }
+
+@media (max-width: 1100px) {
+  .agent-room.room-app.desk-app { grid-template-columns: 232px minmax(0, 1fr); height: 100vh; height: 100dvh; overflow: hidden; }
+  .desk-left { border-right: 2px solid #000; border-bottom: 0; }
+}
+@media (max-width: 640px) {
+  .agent-room.room-app.desk-app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .desk-left { max-height: 42vh; border-right: 0; border-bottom: 2px solid #000; }
+  .desk-chat { padding: 14px; }
+  .desk-msg { max-width: 92%; }
+  .desk-composer { margin: 0 12px 12px; flex-wrap: wrap; }
+  .desk-app .desk-composer textarea { flex-basis: 100%; }
+}
+@media (prefers-reduced-motion: reduce) { .desk-node-busy { animation: none; } }

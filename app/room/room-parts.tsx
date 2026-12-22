@@ -186,6 +186,22 @@ export function WorktreeCleanup() {
   );
 }
 
+// Why the room cannot be reached, from its failed answer. 401: the room runs, but Hub holds an older ASCEND_ROOM_TOKEN than the room.
+export async function offlineReason(res: Response): Promise<string> {
+  if (res.status === 401) return "Hub and the room hold different ASCEND_ROOM_TOKEN values. Restart Hub so it reads .env.local again.";
+  const data = await res.json().catch(() => ({})) as { reason?: string };
+  return data.reason ?? "The room process is not running.";
+}
+
+export function RoomOffline({ reason }: { reason: string }) {
+  return (
+    <div className="agent-room-offline" role="status">
+      <p>Room offline: {reason}</p>
+      <p>It starts with Hub (<code>npm run serve</code> or the desktop shortcut). To start it alone, run <code>node scripts/agent-room/server.mjs</code> in the Hub folder.</p>
+    </div>
+  );
+}
+
 // A side-panel section, like a settings card: title, a one-line value and a chevron that opens the details.
 export function SideSection({ title, value, open, force, children }: { title: string; value?: ReactNode; open?: boolean; force?: boolean; children: ReactNode }) {
   const [items, setItems] = useState<string[]>(open ? ["section"] : []);

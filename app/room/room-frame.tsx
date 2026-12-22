@@ -1,5 +1,5 @@
 "use client";
-import { ChevronLeft, Folder, FolderGit2, GitBranch, Layers, Plus, Volume2, VolumeX } from "lucide-react";
+import { ChevronLeft, Folder, FolderGit2, GitBranch, Layers, MessagesSquare, Plus, Volume2, VolumeX } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { agentMood, messageLine, plateText, type DeckAgent, type DeckView } from "./deck/deck-view";
 import { Mascot } from "./mascot";
@@ -40,6 +40,7 @@ export function RoomSidebar({ history, query, onQuery, searching, activeId, runn
     <aside className="room-left" aria-label="Sessions">
       {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- vinext Link does nothing on click in production builds */}
       <a href="/" className="room-left-item"><ChevronLeft size={16} aria-hidden="true" /> Shelf</a>
+      <a href="/desk" className="room-left-item"><MessagesSquare size={16} aria-hidden="true" /> Desk</a>
       <Button type="button" className="room-left-new w-full justify-start" onClick={onNew} title={running ? "Queue the next session" : "Start a new session"}>
         <Plus aria-hidden="true" /> New session
       </Button>

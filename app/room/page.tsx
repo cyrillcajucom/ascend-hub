@@ -12,7 +12,7 @@ import { NowCard } from "./now-card";
 import { DeckCanvas } from "./deck/DeckCanvas";
 import { deckView, freshPulses, latestSeq, type DeckPulse, type DeckView } from "./deck/deck-view";
 import { Inspector, LimitsCard, RoomSidebar, SessionCard, TopBar, TranscriptDrawer, type HistoryItem } from "./room-frame";
-import { BriefComposer, BriefSettings, GateBar, SideSection, TaskBoard, Transcript, useBrief, VerdictPanel, WorktreeCleanup } from "./room-parts";
+import { BriefComposer, BriefSettings, GateBar, offlineReason, RoomOffline, SideSection, TaskBoard, Transcript, useBrief, VerdictPanel, WorktreeCleanup } from "./room-parts";
 import { RoleSets } from "./role-sets";
 import { ScorecardSection } from "./scorecard-panel";
 import { roomSound, soundPref } from "./room-sound";
@@ -34,10 +34,7 @@ function useRoom() {
         fetch("/api/room/sessions/current", { cache: "no-store" }),
       ]);
       if (!statusRes.ok) {
-        const data = await statusRes.json().catch(() => ({})) as { reason?: string };
-        // 401: the room runs, but Hub holds an older ASCEND_ROOM_TOKEN than the room.
-        setOffline(statusRes.status === 401 ? "Hub and the room hold different ASCEND_ROOM_TOKEN values. Restart Hub so it reads .env.local again."
-          : data.reason ?? "The room process is not running.");
+        setOffline(await offlineReason(statusRes));
         return;
       }
       setOffline(null);
@@ -188,12 +185,7 @@ export default function RoomPage() {
         <TopBar session={session} view={view} running={running} act={act} />
         {/* Phones: the Now card and any approval come before the room (the right column stacks below it). */}
         {session && view.room.kind === "coding" && <div className="room-now-narrow"><NowCard session={session} room={view.room} /></div>}
-        {offline ? (
-          <div className="agent-room-offline" role="status">
-            <p>Room offline: {offline}</p>
-            <p>It starts with Hub (<code>npm run serve</code> or the desktop shortcut). To start it alone, run <code>node scripts/agent-room/server.mjs</code> in the Hub folder.</p>
-          </div>
-        ) : (
+        {offline ? <RoomOffline reason={offline} /> : (
           <div className="room-center-body">
             {session && (
               <div className="agent-room-tabs">

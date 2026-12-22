@@ -37,7 +37,8 @@ import {
   RefreshCw,
   Search,
   Video,
-  Film
+  Film,
+  MessagesSquare
 } from "lucide-react";
 import { synth } from "./synth";
 import { loadLayout, initialLayout, saveMedia, getMedia, type Layout, type Item } from "./storage";
@@ -1514,6 +1515,7 @@ export default function Home() {
   return (
     <div className={`os zzz-workspace-shell ${edit ? "edit-mode" : ""} ${presetMode === "reference" ? "full-bleed-mode" : ""} lighting-${lightingMode}`} onPointerDown={e => { if ((e.target as HTMLElement).closest("button")) synth.play("click"); }}>
       <HomeLimits />
+      <a href="/desk" className="limits-pill home-desk-link"><MessagesSquare size={14} aria-hidden="true" /> Desk</a>
 
 
       {/* Main clean workspace running the authentic Zenless Zone Zero TV web project */}

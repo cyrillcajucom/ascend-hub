@@ -3,6 +3,7 @@ import { ViewerHeartbeat } from "@/components/ViewerHeartbeat";
 import "./globals.css";
 import "@/components/status/tv-inspector.css";
 import "./room/room.css";
+import "./desk/desk.css";
 
 export const metadata: Metadata = {
   title: "Ascend OS — Continuous Progression Hub",
