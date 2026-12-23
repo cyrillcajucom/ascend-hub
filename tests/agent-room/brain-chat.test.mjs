@@ -89,11 +89,78 @@ test('an answer that drew on a private path is not shown to an AI that path refu
   brain.update(hub.id, { agents: ['codex'] });
   await ask(hub, 'fourth?');
   assert.doesNotMatch(calls.at(-1).prompt, /SECRET/, 'an answer that repeats a private one is just as private');
-  brain.update(hub.id, { agents: ['claude'] });
   brain.update(tasks.id, { archived: true });
   brain.remove(tasks.id);
   await ask(hub, 'fifth?');
-  assert.doesNotMatch(calls.at(-1).prompt, /SECRET/, 'a deleted path allows nobody');
+  assert.doesNotMatch(calls.at(-1).prompt, /SECRET/, 'deleting the private path does not open what came from it');
+});
+
+test('a note that came from a private path is not shown to an AI that path refuses', async () => {
+  const { brain, tasks, projects, hub, calls, ask } = desk(({ prompt }) => (prompt.endsWith('learn it') ? actions({ type: 'note', text: 'The code is SECRET' })
+    : prompt.endsWith('repeat it') ? { text: 'As noted: SECRET' } : prompt.endsWith('fail') ? { ok: false } : { text: 'ok' }));
+  const seen = () => calls.splice(0).map(c => [c.agent, c.prompt.includes('SECRET')]);
+  brain.update(tasks.id, { agents: ['claude'] });
+  brain.update(hub.id, { looks: [tasks.id] });
+  await ask(hub, 'learn it');
+  assert.match(brain.notes(hub.id).text, /- The code is SECRET/);
+  seen();
+
+  // Projects reads its sub path Hub, and neither of the two refuses anyone.
+  await ask(projects, 'fail', 'normal');
+  assert.deepEqual(seen(), [['claude', true], ['codex', false], ['agy', false]]);
+  await ask(projects, 'hi', 'quick');
+  assert.match(calls[0].prompt, /1 line is kept from you/);
+  assert.deepEqual(seen(), [['agy', false]]);
+  await ask(projects, 'repeat it', 'normal');
+  await ask(projects, 'and now?', 'quick');
+  assert.deepEqual(seen(), [['claude', true], ['agy', false]], 'an answer drawn from such a note is just as private');
+
+  brain.update(hub.id, { looks: [] });
+  await ask(hub, 'fail', 'normal');
+  assert.deepEqual(seen(), [['claude', true], ['codex', false], ['agy', false]], 'Hub no longer looks at Tasks');
+  brain.update(tasks.id, { archived: true });
+  brain.remove(tasks.id);
+  await ask(hub, 'fail', 'normal');
+  assert.deepEqual(seen(), [['claude', true], ['codex', false], ['agy', false]], 'Tasks is deleted');
+
+  brain.writeNotes(hub.id, '- The code was SECRET', brain.notes(hub.id).version);
+  await ask(hub, 'hi', 'quick');
+  assert.deepEqual(seen(), [['agy', true]], 'a line the owner rewrote is the owner\'s own');
+});
+
+test('notes learned from a path open to every AI outlive that path', async () => {
+  const { brain, tasks, hub, calls, ask } = desk(({ prompt }) => (prompt.endsWith('learn it') ? actions({ type: 'note', text: 'Likes tea' }) : { text: 'ok' }));
+  brain.update(hub.id, { looks: [tasks.id] });
+  await ask(hub, 'learn it');
+  brain.update(tasks.id, { archived: true });
+  brain.remove(tasks.id);
+  await ask(hub, 'hi');
+  assert.match(calls.at(-1).prompt, /- Likes tea/);
+});
+
+test('an AI unticked while another one is answering gets nothing', async () => {
+  const { brain, hub, calls, ask } = desk(({ agent }) => {
+    if (agent === 'claude') {
+      brain.update(hub.id, { agents: ['claude', 'codex'] });
+      brain.addNote(hub.id, 'Written just now');
+    }
+    return { ok: false };
+  });
+  const failed = await ask(hub, 'hi', 'normal');
+  assert.deepEqual(calls.map(c => c.agent), ['claude', 'codex']);
+  assert.deepEqual(failed.tried.map(t => t.agent), ['claude', 'codex']);
+});
+
+test('an answer keeps the sources it saw, also when permissions change while it is written', async () => {
+  const { brain, tasks, hub, ask } = desk(({ prompt }) => {
+    if (prompt.endsWith('second?')) brain.update(tasks.id, { agents: ['codex'] });
+    return { text: 'SECRET' };
+  });
+  brain.update(tasks.id, { agents: ['claude'] });
+  brain.update(hub.id, { looks: [tasks.id] });
+  await ask(hub, 'first?');
+  brain.update(hub.id, { looks: [] });
+  assert.deepEqual((await ask(hub, 'second?', 'normal')).sources, [tasks.id]);
 });
 
 test('two turns run at once, a third waits, one path takes one at a time', async () => {

@@ -73,7 +73,7 @@ export class Brain {
     const id = `${slug(cleaned)}-${hex(3)}`;
     // Two paths made in the same millisecond still keep their order.
     const createdAt = new Date(Math.max(Date.now(), ...all.map(p => Date.parse(p.createdAt) + 1))).toISOString();
-    this.write(id, { name: cleaned, kind, parent, looks: this.cleanLooks(looks, { id, kind, looks: [] }, all), agents: [...AGENT_IDS], repo: null, archived: false, createdAt });
+    this.write(id, { name: cleaned, kind, parent, looks: this.cleanLooks(looks, { id, kind, looks: [] }, all), agents: parent ? this.get(parent, all).agents : [...AGENT_IDS], repo: null, archived: false, createdAt });
     return this.get(id);
   }
 
@@ -102,12 +102,24 @@ export class Brain {
     const others = this.list().filter(p => p.id !== id);
     if (!path.archived) throw roomError('PATH_NOT_ARCHIVED', 'Archive this path before deleting it.');
     if (others.some(p => p.parent === id)) throw roomError('PATH_HAS_CHILDREN', 'Delete its sub paths first.');
-    this.save(`desk: before deleting ${id}`); // its last version stays in the local history
+    try {
+      this.commit(`desk: before deleting ${id}`); // its last version stays in the local history
+    } catch (error) {
+      throw roomError('HISTORY_NOT_SAVED', `Nothing was deleted, because its last version could not be saved in the history first (${error.message.replace(/\s+/g, ' ')}).`);
+    }
+    writeJsonAtomic(this.deletedFile, { ...readJson(this.deletedFile), [id]: path.agents });
     for (const other of others.filter(p => p.looks.includes(id))) {
       const saved = readJson(this.file(other.id, 'path.json'));
       this.write(other.id, { ...saved, looks: saved.looks.filter(l => l !== id) });
     }
     rmSync(this.file(id), { recursive: true, force: true });
+  }
+
+  get deletedFile() { return join(this.settings.brainRoot, 'deleted.json'); }
+
+  // The AIs each path allows, by id. A deleted path keeps the ones it had, for the notes and answers it left in other paths.
+  allowedBy(all = this.list()) {
+    return new Map([...Object.entries(readJson(this.deletedFile, {})), ...all.map(p => [p.id, p.agents])]);
   }
 
   write(id, path) {
@@ -170,6 +182,11 @@ export class Brain {
     return true;
   }
 
+  // The notes an AI wrote with other paths in view, by line: [line, those paths' ids]. A line the owner rewrote is the owner's.
+  noteSources(id) {
+    return new Map(this.chat(id).flatMap(m => (m.actions ?? []).filter(a => a.type === 'note' && a.state === 'done').map(a => [`- ${a.text}`, m.sources ?? []])));
+  }
+
   // Messages, oldest first, with later action marks folded in. A line cut off by a crash is skipped.
   // shortcut: reads the whole chat file each time; add an index when a chat passes a few thousand messages.
   chat(id) {
@@ -208,12 +225,17 @@ export class Brain {
     appendFileSync(this.file(id, 'chat.jsonl'), `\n${JSON.stringify(value)}`, 'utf8');
   }
 
-  // One commit in the brain's own local history. The files are already saved, so a git problem only warns.
-  save(what) {
+  // One commit in the brain's own local history.
+  commit(what) {
     const { brainRoot } = this.settings;
+    if (existsSync(join(brainRoot, '.git'))) commitAll(brainRoot, what);
+    else if (existsSync(brainRoot)) initRepo(brainRoot, what);
+  }
+
+  // The files are already saved, so a git problem only warns.
+  save(what) {
     try {
-      if (existsSync(join(brainRoot, '.git'))) commitAll(brainRoot, what);
-      else if (existsSync(brainRoot)) initRepo(brainRoot, what);
+      this.commit(what);
     } catch (error) {
       console.warn(`Desk: history was not saved (${error.message}).`);
     }

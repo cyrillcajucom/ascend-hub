@@ -29,13 +29,15 @@ export function relevantNotes(notes, question, maxChars) {
   return kept.sort((a, b) => a.at - b.at).map(l => l.text).join('\n');
 }
 
-function notesSection(title, notes, question, budget) {
+// hidden: how many lines this AI may not see, so it can say that something is missing.
+function notesSection(title, { notes, hidden = 0 }, question, budget) {
   const text = relevantNotes(notes, question, budget);
-  return `${title}${text.length < notes.length ? ' (shortened: some lines are left out)' : ''}:\n${text.trim() || '(nothing yet)'}`;
+  const kept = hidden ? `\n(${hidden} ${hidden === 1 ? 'line is' : 'lines are'} kept from you by the settings of another path.)` : '';
+  return `${title}${text.length < notes.length ? ' (shortened: some lines are left out)' : ''}:\n${text.trim() || '(nothing yet)'}${kept}`;
 }
 
 // chat: only messages this AI may see, oldest first. The message itself is never cut; everything else shrinks until it fits.
-export function deskPrompt({ path, parentName, notes, sources, chat, question, agent, mayAskStronger = false, now = new Date() }) {
+export function deskPrompt({ path, parentName, notes, hidden, sources, chat, question, agent, mayAskStronger = false, now = new Date() }) {
   const name = parentName ? `${parentName} / ${path.name}` : path.name;
   const intro = [
     `You are ${DESK_NAMES[agent]}, answering the owner in their own app, the Desk. This chat belongs to the path "${name}". Today is ${now.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}.`,
@@ -58,8 +60,8 @@ Leave the block out when there is nothing to keep or suggest.`,
   const talk = chat.map(m => `${m.from === 'you' ? 'Owner' : DESK_NAMES[m.from] ?? 'Hub'}: ${m.text}`).join('\n\n');
 
   const build = share => {
-    const before = [intro, notesSection('NOTES OF THIS PATH', notes, question, NOTES_BUDGET * share),
-      ...sources.map(s => notesSection(`NOTES OF ANOTHER PATH, "${s.name}", read-only`, s.notes, question, Math.floor(SOURCES_BUDGET * share / sources.length)))].join('\n\n');
+    const before = [intro, notesSection('NOTES OF THIS PATH', { notes, hidden }, question, NOTES_BUDGET * share),
+      ...sources.map(s => notesSection(`NOTES OF ANOTHER PATH, "${s.name}", read-only`, s, question, Math.floor(SOURCES_BUDGET * share / sources.length)))].join('\n\n');
     const last = `THE OWNER'S MESSAGE:\n${question}`;
     const title = 'EARLIER IN THIS CHAT:\n';
     const room = Math.floor((MAX_PROMPT_CHARS - before.length - last.length - title.length - 8) * share);

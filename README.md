@@ -251,13 +251,13 @@ Open **Desk** on the home page or in the Agent Room. It starts empty.
 2. **Chat**: each path knows only its own chat and notes. When you tell it something worth keeping, it saves a note and shows it under the answer, where you can undo it. Everything else it suggests, such as a new path, waits for your click.
 3. **Can look at** (right column): tick the paths it may read. A main path always reads its own sub paths. Looking is read-only, and it goes one step: what the other path looks at does not come along.
 4. **Mix**: tick two or more paths and get one chat that reads them all.
-5. **AIs allowed to read this**: untick an AI to keep a path away from it. When a path reads another one, only the AIs that both allow can answer.
+5. **AIs allowed to read this**: untick an AI to keep a path away from it. When a path reads another one, only the AIs that both allow can answer. A new sub path starts with the AIs its main path allows. An answer or a note that an AI wrote while it could see another path stays hidden from the AIs which that path refuses, wherever it is read later, also after that path is deleted. A note line you rewrite yourself counts as yours.
 6. **Project folder**: a folder the AIs may read when they answer in that path.
 7. **Show map**: every path, what belongs where, and what looks at what.
 
 **Which AI answers.** Leave the choice on *Auto*: a short, simple question goes to a small model, and a long one, or one that needs other paths or a project folder, to a stronger one. *Quick*, *Normal* and *Hard* choose the strength for one message. If an AI is at its limit, signed out or does not answer, the next allowed one takes over, and the line under the answer says so. Gemini starts every MCP server of your Antigravity setup for each answer, so it can take half a minute or more; the `models` setting changes who is asked first.
 
-**Where it is kept.** Plain files in the brain folder (`D:\ascend-brain` by default), one folder per path: `path.json`, `notes.md` and `chat.jsonl`. Hub makes the folder when you add the first path, and saves each change to a local git history there. It never uploads that folder. Archived paths can be restored. A deleted path is gone from the Desk, but older versions stay in that local history.
+**Where it is kept.** Plain files in the brain folder (`D:\ascend-brain` by default), one folder per path: `path.json`, `notes.md` and `chat.jsonl`. Hub makes the folder when you add the first path, and saves each change to a local git history there. It never uploads that folder. Archived paths can be restored. A deleted path is gone from the Desk, but older versions stay in that local history. If Hub cannot save its last version there first, it deletes nothing and says why.
 
 The Desk has no reminders yet, and it says so when you ask for one.
 

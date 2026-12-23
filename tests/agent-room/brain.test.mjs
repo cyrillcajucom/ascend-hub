@@ -130,6 +130,28 @@ test('only an archived path without sub paths can be deleted, and nobody looks a
   assert.deepEqual(brain.list().map(p => p.name), ['Projects', 'Hub']);
 });
 
+test('a new sub path starts with the AIs its main path allows', () => {
+  const { brain, work } = fourPaths();
+  brain.update(work.id, { agents: ['claude'] });
+  assert.deepEqual(brain.create({ name: 'Ideas', parent: work.id }).agents, ['claude']);
+});
+
+test('a path is not deleted when its last version cannot be kept in the history', () => {
+  const { brain, root, tasks, hub } = fourPaths();
+  brain.save('start');
+  brain.update(hub.id, { looks: [tasks.id] });
+  brain.addNote(tasks.id, 'Not in the history yet');
+  brain.update(tasks.id, { archived: true });
+  const lock = join(root, '.git', 'index.lock'); // what a commit cut off by a crash leaves behind
+  writeFileSync(lock, '');
+  assert.throws(() => brain.remove(tasks.id), { code: 'HISTORY_NOT_SAVED', message: /nothing was deleted.*index\.lock/i });
+  assert.match(brain.notes(tasks.id).text, /Not in the history yet/);
+  assert.deepEqual(brain.get(hub.id).looks, [tasks.id]);
+  rmSync(lock);
+  brain.remove(tasks.id);
+  assert.deepEqual(brain.list().map(p => p.name), ['Work', 'Projects', 'Hub']);
+});
+
 test('a path works on an allowed folder only', () => {
   const { base, brain, hub } = fourPaths();
   const repo = join(base, 'repo');

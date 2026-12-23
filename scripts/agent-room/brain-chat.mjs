@@ -70,7 +70,7 @@ export class DeskChat {
       if (turn.controller.signal.aborted) return;
       const message = await this.answer(id, question, turn);
       if (!message) return;
-      this.brain.append(id, message);
+      this.brain.append(id, message.actions ? { ...message, actions: this.keepNotes(id, message.actions) } : message);
       this.brain.save(`desk: ${id}`);
     } catch (error) {
       // Such as a path deleted while its AI was thinking: there is no chat left to write to.
@@ -86,10 +86,9 @@ export class DeskChat {
   async answer(id, question, turn) {
     const started = Date.now();
     const path = this.brain.get(id);
-    const sources = this.brain.sources(id);
     const allowed = this.brain.readers(id);
     const auto = !question.level;
-    let level = question.level ?? pickLevel(question.text, { sources: sources.length, code: Boolean(path.repo) });
+    let level = question.level ?? pickLevel(question.text, { sources: this.brain.sources(id).length, code: Boolean(path.repo) });
     const tried = [];
     const failed = text => ({ from: 'hub', failed: true, text, level, auto, ...(tried.length ? { tried } : {}) });
     if (!allowed.length) return failed('No AI is allowed by every path this chat reads, so nobody can answer. You can change that under "AIs allowed".');
@@ -102,37 +101,60 @@ export class DeskChat {
     const attempt = async mayAskStronger => {
       const order = agentOrder(level, this.settings.models, allowed.filter(a => !tried.some(t => t.agent === a && t.why !== STRONGER)), this);
       for (const agent of order) {
+        const view = this.view(id, question, agent);
+        if (!view) continue; // unticked while another AI was trying
         const choice = this.settings.models[level][agent];
         turn.agent = agent;
-        const result = await this.runOnce(agent, choice, { path, sources, question, mayAskStronger, signal: turn.controller.signal });
+        const result = await this.runOnce(agent, choice, { path, view, question, mayAskStronger, signal: turn.controller.signal });
         if (turn.controller.signal.aborted) return null;
         if (result.reply?.stronger && mayAskStronger) {
           tried.push({ agent, model: choice.model, why: STRONGER });
           level = 'normal';
           return attempt(false);
         }
-        if (result.reply) return { from: agent, text: result.reply.text, level, auto, model: choice.model, actions: this.keepNotes(id, result.reply.actions) };
+        if (result.reply) {
+          const { text, actions } = result.reply;
+          return { from: agent, text, level, auto, model: choice.model, ...(view.drew.length ? { sources: view.drew } : {}), ...(actions.length ? { actions } : {}) };
+        }
         tried.push({ agent, model: choice.model, why: result.why });
       }
       return failed('No AI could answer.');
     };
     const message = await attempt(auto && level === 'quick');
     if (!message || message.failed) return message;
-    const { actions, ...rest } = message;
-    // What the answer may draw on: the paths read now, and those behind the earlier answers it saw.
-    const drew = [...new Set([...sources.map(s => s.id), ...this.visibleChat(id, question, message.from).flatMap(m => m.sources ?? [])])];
-    return { ...rest, ...(drew.length ? { sources: drew } : {}), ...(tried.length ? { tried } : {}), ...(actions.length ? { actions } : {}), ms: Date.now() - started };
+    return { ...message, ...(tried.length ? { tried } : {}), ms: Date.now() - started };
+  }
+
+  // What this AI may read for the question, taken in one go right before it starts; null when a path no longer allows it.
+  // An earlier answer or a saved note that came from another path is as private as that path. drew: every path behind it all.
+  view(id, question, agent) {
+    const all = this.brain.list();
+    if (!this.brain.readers(id, all).includes(agent)) return null;
+    const allowedBy = this.brain.allowedBy(all);
+    const sources = this.brain.sources(id, all);
+    const drew = new Set(sources.map(s => s.id));
+    const mayUse = from => {
+      if (!from.every(source => allowedBy.get(source)?.includes(agent))) return false;
+      from.forEach(source => drew.add(source));
+      return true;
+    };
+    const notesOf = path => {
+      const from = this.brain.noteSources(path);
+      const lines = this.brain.notes(path).text.split('\n');
+      const open = lines.filter(line => mayUse(from.get(line.trim()) ?? []));
+      return { notes: open.join('\n'), hidden: lines.length - open.length };
+    };
+    const messages = this.brain.chat(id);
+    const chat = messages.slice(0, messages.findIndex(m => m.id === question.id)).filter(m => m.from !== 'hub' && mayUse(m.sources ?? []));
+    return { ...notesOf(id), sources: sources.map(s => ({ name: s.name, ...notesOf(s.id) })), chat, drew: [...drew] };
   }
 
   // One AI's try: { reply } or { why }.
-  async runOnce(agent, choice, { path, sources, question, mayAskStronger, signal }) {
+  async runOnce(agent, choice, { path, view, question, mayAskStronger, signal }) {
     // Never inside the brain or a Hub checkout: an AI started there would pick up other paths' files or Hub's own instructions.
     const cwd = path.repo ?? join(this.settings.buildsRoot, '.desk');
     if (!path.repo) mkdirSync(cwd, { recursive: true });
-    const prompt = deskPrompt({
-      path, parentName: path.parent && this.brain.get(path.parent).name, notes: this.brain.notes(path.id).text,
-      sources: sources.map(s => ({ name: s.name, notes: this.brain.notes(s.id).text })), chat: this.visibleChat(path.id, question, agent), question: question.text, agent, mayAskStronger,
-    });
+    const prompt = deskPrompt({ path, parentName: path.parent && this.brain.get(path.parent).name, ...view, question: question.text, agent, mayAskStronger });
     const outFile = join(tmpdir(), `ascend-desk-${randomBytes(6).toString('hex')}.txt`);
     const controller = new AbortController();
     const errors = [];
@@ -170,15 +192,6 @@ export class DeskChat {
     }
     if (result.code === 0) return 'gave no answer';
     return (text.replace(/\s+/g, ' ').trim() || `stopped with code ${result.code}`).slice(0, 200);
-  }
-
-  // The chat before this question, without Hub's own messages and without answers that drew on a path which does not
-  // allow this AI. A deleted path allows nobody.
-  visibleChat(id, question, agent) {
-    const allows = new Map(this.brain.list().map(p => [p.id, p.agents.includes(agent)]));
-    const messages = this.brain.chat(id);
-    return messages.slice(0, messages.findIndex(m => m.id === question.id))
-      .filter(m => m.from !== 'hub' && (m.sources ?? []).every(source => allows.get(source)));
   }
 
   keepNotes(id, actions) {
