@@ -27,7 +27,7 @@
 .desk-dot { width: 11px; height: 11px; flex: none; border: 2px solid #000; border-radius: 3px; }
 .room-app.desk-app .desk-pick { display: flex; align-items: center; gap: 9px; padding: 6px 8px; border: 2px solid transparent; color: var(--deep-text); cursor: pointer; }
 .desk-pick-hint { margin: 0; font-size: 12.5px; color: var(--deep-muted); }
-.desk-left .agent-room-error { color: var(--deep-text); font-weight: 700; }
+.desk-app .agent-room-error { overflow-wrap: anywhere; } /* a file path can be longer than the box */
 .desk-archived { margin-top: 14px; color: var(--deep-muted); }
 .desk-archived summary { padding: 4px; cursor: pointer; font-size: 13px; }
 .desk-archived ul { list-style: none; margin: 0; padding: 0; }
