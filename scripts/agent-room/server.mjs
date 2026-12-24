@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildInvocation, defaultSettings, mergeSettings, runTurn as realRunTurn } from './agents.mjs';
+import { DeskActions } from './brain-actions.mjs';
 import { DeskChat } from './brain-chat.mjs';
 import { deskRoute } from './brain-routes.mjs';
 import { Brain } from './brain.mjs';
@@ -17,13 +18,16 @@ import { memoryPullRequest, readMemory, writeMemory } from './memory.mjs';
 import { attentionNotifier, phonePush } from './notify.mjs';
 import { replyWatcher } from './phone.mjs';
 import { RoomQueue } from './queue.mjs';
+import { Reminders } from './reminders.mjs';
 import { readSessions, scorecard, sendWeekly } from './scorecard.mjs';
 import { sessionDigest, sessionMarkdown } from './export.mjs';
 import { LIVE_SCREEN, RoomSession, TERMINAL } from './session.mjs';
 import { ghToken, stageSkill } from './github.mjs';
 import { discardStaged, installStaged, listSkills, readRoleSets, removeSkill, saveProposedSkill, viewSkill, writeRoleSets } from './skills.mjs';
 import { readJson, readJsonLines, writeJsonAtomic } from './store.mjs';
+import { Tasks } from './tasks.mjs';
 import { ensureRoomToken } from './token.mjs';
+import { Trackers } from './trackers.mjs';
 import { PROBE_TTL_MS, defaultTask, sessionsToday, trayView } from './tray.mjs';
 
 const MAX_BODY = 64 * 1024;
@@ -230,7 +234,10 @@ export async function startRoomServer({ dataDir, settings, runTurn = realRunTurn
   const queue = new RoomQueue(dataDir);
   // The Desk's chats run beside sessions: they never take the session slot and never wait for one.
   const brain = new Brain(settings);
-  const desk = new DeskChat({ brain, settings, runTurn, onQuota: recordQuota, stateOf: agent => agents[agent].state, quotaOf: agent => {
+  const tasks = new Tasks(brain);
+  const reminders = new Reminders(brain);
+  const trackers = new Trackers(brain, settings);
+  const desk = new DeskChat({ brain, settings, actions: new DeskActions({ brain, tasks, reminders, trackers }), runTurn, onQuota: recordQuota, stateOf: agent => agents[agent].state, quotaOf: agent => {
     if (agent === 'codex') refreshCodexQuota();
     return quota[agent];
   } });

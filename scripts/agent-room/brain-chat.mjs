@@ -13,11 +13,11 @@ import { claudeQuota, retryTime } from './quota.mjs';
 const MAX_RUNNING = 2;
 const STRONGER = 'asked for a stronger model';
 
-// Chats with the Desk's paths. A message is saved first and answered in the background, one at a time per path. The AIs
-// only read; notes, chats and paths are written here, through the brain.
+// Chats with the Desk's paths. A message is saved first. A short entry is carried out at once, without any AI; everything
+// else is answered in the background, one at a time per path. The AIs only read; Hub writes, through DeskActions.
 export class DeskChat {
-  constructor({ brain, settings, runTurn = realRunTurn, quotaOf, stateOf, onQuota }) {
-    Object.assign(this, { brain, settings, runTurn, quotaOf, stateOf, onQuota });
+  constructor({ brain, settings, actions, runTurn = realRunTurn, quotaOf, stateOf, onQuota, now = Date.now }) {
+    Object.assign(this, { brain, settings, actions, runTurn, quotaOf, stateOf, onQuota, now });
     this.turns = new Map(); // path id -> { since, agent, controller, done }
     this.running = 0;
     this.waiting = [];
@@ -39,7 +39,11 @@ export class DeskChat {
     if (level !== 'auto' && !LEVELS.includes(level)) throw roomError('MESSAGE_INVALID', 'The level is auto, quick, normal or hard.');
     this.checkFree(id);
     const message = this.brain.append(id, { from: 'you', text: text.trim(), ...(level === 'auto' ? {} : { level }) });
-    this.start(id, message);
+    const short = this.actions.short(id, message.text, this.now());
+    if (short) {
+      this.brain.append(id, { from: 'hub', short: true, ...short });
+      this.brain.save(`desk: ${id}`);
+    } else this.start(id, message);
     return message;
   }
 
@@ -70,7 +74,7 @@ export class DeskChat {
       if (turn.controller.signal.aborted) return;
       const message = await this.answer(id, question, turn);
       if (!message) return;
-      this.brain.append(id, message.actions ? { ...message, actions: this.keepNotes(id, message.actions) } : message);
+      this.brain.append(id, message);
       this.brain.save(`desk: ${id}`);
     } catch (error) {
       // Such as a path deleted while its AI was thinking: there is no chat left to write to.
@@ -99,7 +103,7 @@ export class DeskChat {
     }
 
     const attempt = async mayAskStronger => {
-      const order = agentOrder(level, this.settings.models, allowed.filter(a => !tried.some(t => t.agent === a && t.why !== STRONGER)), this);
+      const order = agentOrder(level, this.settings.models, allowed.filter(a => !tried.some(t => t.agent === a && t.why !== STRONGER)), { ...this, now: this.now() });
       for (const agent of order) {
         const view = this.view(id, question, agent);
         if (!view) continue; // unticked while another AI was trying
@@ -114,7 +118,8 @@ export class DeskChat {
         }
         if (result.reply) {
           const { text, actions } = result.reply;
-          return { from: agent, text, level, auto, model: choice.model, ...(view.drew.length ? { sources: view.drew } : {}), ...(actions.length ? { actions } : {}) };
+          const done = actions.map(a => this.actions.perform(id, a, { said: view.said, drew: view.drew, now: this.now() }));
+          return { from: agent, text, level, auto, model: choice.model, ...(view.drew.length ? { sources: view.drew } : {}), ...(done.length ? { actions: done } : {}) };
         }
         tried.push({ agent, model: choice.model, why: result.why });
       }
@@ -126,7 +131,8 @@ export class DeskChat {
   }
 
   // What this AI may read for the question, taken in one go right before it starts; null when a path no longer allows it.
-  // An earlier answer or a saved note that came from another path is as private as that path. drew: every path behind it all.
+  // An earlier answer, a note or a task that came from another path is as private as that path. drew: every path behind it
+  // all. said: the owner's own words in it.
   view(id, question, agent) {
     const all = this.brain.list();
     if (!this.brain.readers(id, all).includes(agent)) return null;
@@ -145,8 +151,11 @@ export class DeskChat {
       return { notes: open.join('\n'), hidden: lines.length - open.length };
     };
     const messages = this.brain.chat(id);
-    const chat = messages.slice(0, messages.findIndex(m => m.id === question.id)).filter(m => m.from !== 'hub' && mayUse(m.sources ?? []));
-    return { ...notesOf(id), sources: sources.map(s => ({ name: s.name, ...notesOf(s.id) })), chat, drew: [...drew] };
+    const chat = messages.slice(0, messages.findIndex(m => m.id === question.id)).filter(m => (m.from !== 'hub' || m.short) && mayUse(m.sources ?? []));
+    const read = path => ({ ...notesOf(path.id), facts: this.actions.facts(path, mayUse) });
+    const seen = { ...read(this.brain.get(id, all)), sources: sources.map(s => ({ name: s.name, ...read(s) })), chat };
+    const said = [...chat, question].filter(m => m.from === 'you' && !m.sources?.length).map(m => m.text).join('\n');
+    return { ...seen, said, drew: [...drew] };
   }
 
   // One AI's try: { reply } or { why }.
@@ -154,7 +163,7 @@ export class DeskChat {
     // Never inside the brain or a Hub checkout: an AI started there would pick up other paths' files or Hub's own instructions.
     const cwd = path.repo ?? join(this.settings.buildsRoot, '.desk');
     if (!path.repo) mkdirSync(cwd, { recursive: true });
-    const prompt = deskPrompt({ path, parentName: path.parent && this.brain.get(path.parent).name, ...view, question: question.text, agent, mayAskStronger });
+    const prompt = deskPrompt({ path, parentName: path.parent && this.brain.get(path.parent).name, ...view, question: question.text, agent, mayAskStronger, now: new Date(this.now()) });
     const outFile = join(tmpdir(), `ascend-desk-${randomBytes(6).toString('hex')}.txt`);
     const controller = new AbortController();
     const errors = [];
@@ -187,40 +196,19 @@ export class DeskChat {
     const text = [...errors, result.stderr, result.error].filter(Boolean).join('\n');
     if (/\bENOENT\b|Cannot find module/.test(text)) return 'not installed';
     if (RATE_LIMITED.test(text)) {
-      this.coolingUntil[agent] = Date.parse(retryTime(text, this.quotaOf?.(agent)));
+      this.coolingUntil[agent] = Date.parse(retryTime(text, this.quotaOf?.(agent), this.now()));
       return 'at its limit';
     }
     if (result.code === 0) return 'gave no answer';
     return (text.replace(/\s+/g, ' ').trim() || `stopped with code ${result.code}`).slice(0, 200);
   }
 
-  keepNotes(id, actions) {
-    return actions.map(action => {
-      if (action.type !== 'note' || action.state !== 'done') return action;
-      try {
-        return this.brain.addNote(id, action.text) ? action : { ...action, state: 'refused', why: 'It is already in the notes.' };
-      } catch (error) {
-        if (error.code !== 'NOTES_TOO_LONG') throw error;
-        return { ...action, state: 'refused', why: 'The notes of this path are full.' };
-      }
-    });
-  }
-
-  // Undo takes back a note, or says no to a suggestion. Accept makes the suggested path.
+  // The owner's click on one action of an answer.
   act(id, { message, n, do: what } = {}) {
     const action = this.brain.chat(id).find(m => m.id === message)?.actions?.find(a => a.n === n);
     if (!action) throw roomError('ACTION_UNKNOWN');
-    let change;
-    if (what === 'undo' && action.state === 'waiting') change = { state: 'undone' };
-    else if (what === 'undo' && action.type === 'note' && action.state === 'done') {
-      if (!this.brain.dropNote(id, action.text)) throw roomError('NOTE_GONE', 'This note was already changed or removed in the notes.');
-      change = { state: 'undone' };
-    } else if (what === 'accept' && action.type === 'new-path' && action.state === 'waiting') {
-      const path = this.brain.get(id);
-      const parent = path.kind === 'mix' ? null : path.parent ?? path.id;
-      change = { state: 'accepted', made: this.brain.create({ name: action.text, parent }).id };
-    } else throw roomError('ACTION_CLOSED', 'This was already answered.');
-    const updated = this.brain.mark(id, message, n, change);
+    if (what !== 'undo' && what !== 'accept') throw roomError('ACTION_CLOSED', 'This was already answered.');
+    const updated = this.brain.mark(id, message, n, this.actions[what](id, action));
     this.brain.save(`desk: ${id}`);
     return updated;
   }

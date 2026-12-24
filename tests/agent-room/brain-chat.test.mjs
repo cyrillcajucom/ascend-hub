@@ -1,30 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { DeskChat } from '../../scripts/agent-room/brain-chat.mjs';
 import { Brain } from '../../scripts/agent-room/brain.mjs';
-import { fakeRunTurn, json, tempRoom, testSettings } from './helpers.mjs';
+import { actions, desk, makeDiary } from './desk-helpers.mjs';
+import { json } from './helpers.mjs';
 
-function desk(respond, options = {}) {
-  const { buildsRoot } = tempRoom();
-  const settings = { ...testSettings(buildsRoot), ...options.settings };
-  const brain = new Brain(settings);
-  const calls = [];
-  const chatOn = b => new DeskChat({ brain: b, settings, runTurn: fakeRunTurn(respond, calls), ...options.room });
-  const work = brain.create({ name: 'Work' });
-  const tasks = brain.create({ name: 'Tasks', parent: work.id });
-  const projects = brain.create({ name: 'Projects' });
-  const hub = brain.create({ name: 'Hub', parent: projects.id });
-  const snapshot = want => Object.fromEntries(brain.list().filter(want).flatMap(p => readdirSync(brain.file(p.id)).map(f => [`${p.name}/${f}`, readFileSync(brain.file(p.id, f), 'utf8')])));
-  const chat = chatOn(brain);
-  // Asks and waits; gives back the path's newest message.
-  const ask = async (path, text, level) => { chat.ask(path.id, { text, level }); await chat.settled(path.id); return brain.chat(path.id).at(-1); };
-  return { settings, brain, calls, chat, chatOn, work, tasks, projects, hub, snapshot, ask };
-}
-
-const actions = (...list) => ({ text: json({ actions: list }) });
 const LIMIT = { event: 'result', result: { status: 'ERROR', error: '429 Individual quota reached. Resets in 22m40s' } };
 const CODEX_LIMIT = { type: 'turn.failed', error: { message: '429 Too Many Requests' } };
 
@@ -337,4 +319,158 @@ test('Claude\'s limits are passed on, and history gets one commit per turn', asy
   await ask(tasks, 'hi', 'normal');
   assert.deepEqual(seen, [['claude', 50]]);
   assert.deepEqual(execFileSync('git', ['log', '--format=%s'], { cwd: brain.settings.brainRoot, encoding: 'utf8' }).trim().split('\n'), [`desk: ${tasks.id}`]);
+});
+
+const pad = n => String(n).padStart(2, '0');
+const tomorrowAt = time => { const d = new Date(); d.setDate(d.getDate() + 1); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${time}`; };
+
+test('a short entry is saved without any AI and can be undone', async () => {
+  const { chat, tasksOf, tasks, calls, ask } = desk(() => ({ text: 'x' }));
+  const answer = await ask(tasks, 'task write the weekly report');
+  assert.deepEqual([calls.length, answer.from, answer.short, answer.text, answer.actions[0].state], [0, 'hub', true, 'Added.', 'done']);
+  assert.deepEqual(tasksOf(tasks).map(t => t.text), ['write the weekly report']);
+  chat.act(tasks.id, { message: answer.id, n: 1, do: 'undo' });
+  assert.deepEqual(tasksOf(tasks), []);
+  assert.throws(() => chat.act(tasks.id, { message: answer.id, n: 1, do: 'undo' }), { code: 'ACTION_CLOSED' });
+  assert.throws(() => chat.retry(tasks.id), { code: 'NOTHING_TO_RETRY' });
+});
+
+test('the AI sees what was entered without it, so it does not enter it again', async () => {
+  const { tasks, calls, ask } = desk(() => actions({ type: 'task', text: 'Write the weekly report' }));
+  await ask(tasks, 'task write the weekly report');
+  const answer = await ask(tasks, 'thanks');
+  assert.match(calls[0].prompt, /Owner: task write the weekly report\n\nHub: Added\./);
+  assert.match(calls[0].prompt, /- task 1: write the weekly report/);
+  assert.deepEqual([answer.actions[0].state, answer.actions[0].why], ['refused', 'It is already in the list.']);
+});
+
+test('done crosses off the one task it can mean, asks when it can mean several, and goes to the AI when none', async () => {
+  const { tasksOf, tasks, calls, ask, act } = desk(() => ({ text: 'x' }));
+  for (const text of ['task write the report', 'task send the report', 'task call Alex']) await ask(tasks, text);
+  const several = await ask(tasks, 'done report');
+  assert.match(several.text, /^Which one\?[\s\S]*write the report[\s\S]*send the report/);
+  assert.equal(several.actions, undefined);
+  const one = await ask(tasks, 'done call Alex');
+  assert.deepEqual([one.text, one.actions[0].text], ['Done.', 'call Alex']);
+  assert.deepEqual(tasksOf(tasks).map(t => Boolean(t.doneAt)), [false, false, true]);
+  assert.equal(act(tasks, one, 1, 'undo').state, 'undone');
+  assert.equal(tasksOf(tasks)[2].doneAt, null);
+  assert.equal(calls.length, 0);
+  await ask(tasks, 'done the dishes');
+  assert.equal(calls.length, 1);
+});
+
+test('a reminder and a tracker entry need no AI either', async () => {
+  const { brain, tasks, reminders, trackers, calls, ask, act } = desk(() => ({ text: 'x' }));
+  const set = await ask(tasks, 'remind me every weekday at 8:30 to write the log');
+  assert.match(set.text, /^I will remind you \w+ \d+ \w+, 08:30, then every weekday\.$/);
+  const [r] = reminders.list();
+  assert.deepEqual([r.path, r.text, r.repeat, set.actions[0].ref, set.actions[0].at], [tasks.id, 'write the log', 'weekdays', r.id, r.at]);
+  act(tasks, set, 1, 'undo');
+  assert.deepEqual(reminders.list(), []);
+  brain.update(tasks.id, { tracker: 'gym' });
+  const logged = await ask(tasks, 'gym squat 80kg 3x5');
+  assert.deepEqual([logged.text, logged.actions[0].text], ['Logged.', 'squat, 80 kg, 3x5']);
+  brain.update(tasks.id, { tracker: 'weight' }); // the owner may change the tracker before the undo
+  act(tasks, logged, 1, 'undo');
+  assert.deepEqual(trackers.recent(tasks.id, 'gym'), []);
+  assert.equal(calls.length, 0);
+});
+
+test('an AI\'s task, done, reminder and log are kept in the chat\'s own path, each with Undo', async () => {
+  const at = tomorrowAt('16:00');
+  const { brain, tasks, projects, tasksOf, reminders, trackers, ask, act } = desk(() => actions({ type: 'done', task: 1 }, { type: 'task', text: 'book a room' }, { type: 'remind', text: 'the dentist', at, repeat: 'weekly' },
+    { type: 'log', values: { exercise: 'squat', kg: 80, sets: 3, reps: 5 } }, { type: 'task', text: 'x', path: projects.id }));
+  brain.update(tasks.id, { tracker: 'gym' });
+  await ask(tasks, 'task write the report');
+  const answer = await ask(tasks, 'The report is finished, and I did squats');
+  assert.deepEqual(answer.actions.map(a => [a.type, a.text, a.state]), [['done', 'write the report', 'done'], ['task', 'book a room', 'done'], ['remind', 'the dentist', 'done'], ['log', 'squat, 80 kg, 3x5', 'done'], ['task', 'x', 'refused']]);
+  assert.deepEqual([tasksOf(tasks).map(t => [t.text, Boolean(t.doneAt)]), tasksOf(projects)], [[['write the report', true], ['book a room', false]], []]);
+  assert.deepEqual(reminders.list().map(r => [r.at, r.repeat]), [[new Date(at).toISOString(), 'weekly']]);
+  for (const n of [1, 2, 3, 4]) assert.equal(act(tasks, answer, n, 'undo').state, 'undone');
+  assert.deepEqual([tasksOf(tasks).map(t => [t.text, t.doneAt]), reminders.list(), trackers.recent(tasks.id, 'gym')], [[['write the report', null]], [], []]);
+});
+
+test('an action that cannot be done says why', async () => {
+  const { tasks, tasksOf, reminders, ask } = desk(() => actions({ type: 'remind', text: 'a', at: '2020-01-01T10:00' }, { type: 'remind', text: 'b', at: 'friday' }, { type: 'remind', text: 'c', at: '2099-02-31T10:00' },
+    { type: 'done', task: 7 }, { type: 'done', task: 'x' }, { type: 'bug', text: 'd' }, { type: 'log', values: { kg: 70 } }, { type: 'start', text: 'e' }));
+  const answer = await ask(tasks, 'hi');
+  assert.deepEqual(answer.actions.map(a => a.state), Array(8).fill('refused'));
+  const why = answer.actions.map(a => a.why);
+  for (const [i, words] of [[0, /still ahead/], [1, /time/], [2, /time/], [3, /no longer in the list/], [4, /number/], [5, /project folder/], [6, /tracker/], [7, /Only the Executive/]]) assert.match(why[i], words);
+  assert.deepEqual([tasksOf(tasks), reminders.list()], [[], []]);
+});
+
+test('undoing something that is already gone says so', async () => {
+  const { chat, lists, reminders, tasks, ask } = desk(() => ({ text: 'x' }));
+  const added = await ask(tasks, 'task write the report');
+  lists.remove(tasks.id, 1);
+  const set = await ask(tasks, 'remind me tomorrow at 9 to call');
+  reminders.remove(set.actions[0].ref);
+  for (const m of [added, set]) assert.throws(() => chat.act(tasks.id, { message: m.id, n: 1, do: 'undo' }), { code: 'ACTION_CLOSED' });
+});
+
+test('a path that looks at another sees its open tasks, reminders and tracker entries', async () => {
+  const { brain, tasks, hub, calls, ask } = desk(() => ({ text: 'ok' }));
+  brain.update(tasks.id, { tracker: 'weight' });
+  for (const text of ['task write the report', 'task old one', 'done old one', 'remind me tomorrow at 9 to call the bank', 'weight 70.2']) await ask(tasks, text);
+  brain.update(hub.id, { looks: [tasks.id] });
+  await ask(hub, 'What is left?');
+  const { prompt } = calls.at(-1);
+  for (const part of [/LISTS OF ANOTHER PATH, "Tasks"/, /- task 1: write the report/, /09:00: call the bank/, /70\.2 kg/]) assert.match(prompt, part);
+  assert.doesNotMatch(prompt, /old one/);
+});
+
+test('a task an AI made from a private path is hidden from an AI that path refuses', async () => {
+  const { brain, tasks, projects, hub, calls, ask } = desk(({ prompt }) => (prompt.endsWith('plan it') ? actions({ type: 'task', text: 'Use the SECRET code' }, { type: 'task', text: 'plan it' }) : { text: 'ok' }));
+  brain.update(tasks.id, { agents: ['claude'] });
+  brain.update(hub.id, { looks: [tasks.id] });
+  await ask(hub, 'plan it');
+  await ask(projects, 'hi', 'quick');
+  assert.equal(calls.at(-1).agent, 'codex');
+  assert.doesNotMatch(calls.at(-1).prompt, /SECRET/);
+  assert.match(calls.at(-1).prompt, /1 entry is kept from you/);
+  assert.match(calls.at(-1).prompt, /- task 2: plan it/, 'the owner\'s own words are the owner\'s');
+});
+
+test('a number an AI adds to the owner\'s words is not the owner\'s own', async () => {
+  const { brain, tasks, hub, tasksOf, ask } = desk(() => actions({ type: 'task', text: 'open the locker 17' }, { type: 'task', text: 'the locker, open' }));
+  brain.update(hub.id, { looks: [tasks.id] });
+  await ask(hub, 'I must open the locker');
+  assert.deepEqual(tasksOf(hub).map(t => t.sources), [[tasks.id], []]);
+});
+
+test('a meal without numbers is estimated by an AI, and corrected by a plain rule', async () => {
+  const { settings, brain, tasks, calls, ask } = desk(() => actions({ type: 'log', values: { what: 'rice and egg', kcal: 420 } }));
+  const db = makeDiary(settings);
+  brain.update(tasks.id, { tracker: 'calories' });
+  const answer = await ask(tasks, 'ate rice and egg');
+  assert.match(calls[0].prompt, /"type": "log", "values": \{"what":/);
+  assert.deepEqual([answer.actions[0].state, answer.actions[0].estimate], ['done', true]);
+  assert.deepEqual(db('select kcal, source from food'), [{ kcal: 420, source: 'ai' }]);
+  const fixed = await ask(tasks, 'correct 500');
+  assert.deepEqual([fixed.text, fixed.actions[0].text, calls.length], ['Corrected.', 'rice and egg, 500 kcal', 1]);
+  assert.deepEqual(db('select kcal, source from food'), [{ kcal: 500, source: 'owner' }]);
+});
+
+test('a meal that may hold words from a private path stays out of the shared diary', async () => {
+  const { settings, brain, tasks, hub, ask } = desk(() => actions({ type: 'log', values: { what: 'the SECRET soup', kcal: 300 } }, { type: 'log', values: { what: 'soup', kcal: 300 } }));
+  const db = makeDiary(settings);
+  brain.update(hub.id, { looks: [tasks.id], tracker: 'calories' });
+  brain.update(tasks.id, { agents: ['claude'] });
+  const answer = await ask(hub, 'had soup');
+  assert.deepEqual(answer.actions.map(a => [a.state, a.why]), [['refused', 'Tell me in your own words what you ate.'], ['done', undefined]]);
+  assert.deepEqual(db('select description from food'), [{ description: 'soup' }]);
+});
+
+test('a damaged list or a missing diary stops only itself', async () => {
+  const { brain, tasks, calls, ask } = desk(() => ({ text: 'ok' }));
+  brain.update(tasks.id, { tracker: 'calories' });
+  writeFileSync(brain.file(tasks.id, 'tasks.json'), '{oops');
+  const refused = await ask(tasks, 'task write the report');
+  assert.equal(refused.actions[0].state, 'refused');
+  assert.match(refused.text, /damaged/);
+  assert.match((await ask(tasks, 'water 500 ml')).text, /Vision/);
+  assert.equal((await ask(tasks, 'hi')).text, 'ok');
+  assert.match(calls.at(-1).prompt, /task list of this path cannot be read/);
 });

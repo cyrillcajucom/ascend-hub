@@ -189,7 +189,7 @@ export class Brain {
 
   // The notes an AI wrote with other paths in view, by line: [line, those paths' ids]. A line the owner rewrote is the owner's.
   noteSources(id) {
-    return new Map(this.chat(id).flatMap(m => (m.actions ?? []).filter(a => a.type === 'note' && a.state === 'done').map(a => [`- ${a.text}`, m.sources ?? []])));
+    return new Map(this.chat(id).flatMap(m => (m.actions ?? []).filter(a => a.type === 'note' && a.state === 'done').map(a => [`- ${a.text}`, a.sources ?? m.sources ?? []])));
   }
 
   // Messages, oldest first, with later action marks folded in. A line cut off by a crash is skipped.

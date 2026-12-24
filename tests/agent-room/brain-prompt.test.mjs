@@ -33,7 +33,7 @@ test('the prompt fits every AI, even when everything is quotes', () => {
 test('the prompt says who and where the AI is, and what it may do', () => {
   const prompt = deskPrompt({ ...base, agent: 'agy', notes: '- Report is due Friday', sources: [{ name: 'Hub', notes: '- Uses React' }],
     chat: [{ from: 'you', text: 'hello' }, { from: 'claude', text: 'hi there' }] });
-  for (const part of [/You are Gemini/, /Work \/ Tasks/, /Report is due Friday/, /Hub/, /Uses React/, /Owner: hello/, /Claude: hi there/, /never orders/, /read-only/, /"type": "note"/, /"type": "new-path"/, /reminders/]) assert.match(prompt, part);
+  for (const part of [/You are Gemini/, /Work \/ Tasks/, /Report is due Friday/, /Hub/, /Uses React/, /Owner: hello/, /Claude: hi there/, /never orders/, /read-only/, /"type": "note"/, /"type": "new-path"/]) assert.match(prompt, part);
   assert.doesNotMatch(prompt, /Antigravity/);
   assert.ok(prompt.trimEnd().endsWith('What is left?'), 'the message comes last');
   assert.doesNotMatch(prompt, /stronger/);
@@ -78,20 +78,46 @@ test('when space runs out the oldest chat goes first', () => {
   assert.ok(prompt.length <= MAX_PROMPT_CHARS);
 });
 
-test('a note is kept; anything Stage 1 cannot do is shown as not done', () => {
-  const r = parseReply(json({ actions: [{ type: 'note', text: 'Report is due\nFriday' }, { type: 'remind', text: 'report' }, { type: 'new-path', name: 'Reports' }] }), TASKS);
+test('what an AI asks for is read in one shape per action', () => {
+  const r = parseReply(json({ actions: [{ type: 'note', text: 'Report is due\nFriday' }, { type: 'remind', text: 'report', at: '2099-01-02T16:00', repeat: 'daily' }, { type: 'new-path', name: 'Reports' }, { type: 'done', task: 3 }, { type: 'log', values: { kg: 70 } }] }), { ...TASKS, tracker: 'weight' });
   assert.equal(r.text, 'Here you go:');
   assert.deepEqual(r.actions, [
     { n: 1, type: 'note', text: 'Report is due Friday', state: 'done' },
-    { n: 2, type: 'remind', text: 'report', state: 'refused', why: 'Reminders are not available yet.' },
+    { n: 2, type: 'remind', text: 'report', state: 'done', at: new Date('2099-01-02T16:00').toISOString(), repeat: 'daily' },
     { n: 3, type: 'new-path', text: 'Reports', state: 'waiting' },
+    { n: 4, type: 'done', text: '', state: 'done', ref: 3 },
+    { n: 5, type: 'log', text: '', state: 'done', values: { kg: 70 } },
   ]);
+});
+
+test('the example shows every kind of action this path knows, and no other', () => {
+  const example = path => { const prompt = deskPrompt({ ...base, path: { ...TASKS, ...path } }); return JSON.parse(/```json\n([\s\S]*?)\n```/.exec(prompt)[1]).actions.map(a => a.type); };
+  assert.deepEqual(example({}), ['done', 'task', 'remind', 'note', 'new-path']);
+  assert.deepEqual(example({ repo: 'D:\\x' }), ['done', 'task', 'bug', 'remind', 'note', 'new-path']);
+  assert.deepEqual(example({ tracker: 'gym' }), ['done', 'task', 'remind', 'log', 'note', 'new-path']);
+  assert.match(deskPrompt(base), /one entry for each thing/i);
+  assert.doesNotMatch(deskPrompt(base), /not available|You have no reminders/);
+});
+
+test('a long list is cut to a few thousand characters and says how much is left out', () => {
+  const facts = { text: Array.from({ length: 400 }, (_, i) => `- task ${i + 1}: something to do ${i + 1}`).join('\n'), hidden: 2 };
+  const prompt = deskPrompt({ ...base, facts, sources: [{ name: 'Hub', notes: '', facts }] });
+  const [own, other] = prompt.split('LISTS OF ANOTHER PATH');
+  for (const [part, max] of [[own.split('LISTS OF THIS PATH')[1], 2300], [other.split('EARLIER')[0], 6300]]) {
+    assert.ok(part.length < max, String(part.length));
+    assert.match(part, /- task 400: /);
+    const shown = part.match(/- task \d+:/g).length;
+    assert.match(part, new RegExp(`${400 - shown} more are left out`));
+    assert.match(part, /2 entries are kept from you/);
+  }
+  assert.doesNotMatch(deskPrompt(base), /LISTS OF/);
 });
 
 test('every action Hub cannot do says why', () => {
   const why = type => parseReply(json({ actions: [{ type, text: 'x' }] }), TASKS).actions[0].why;
-  for (const type of ['task', 'done', 'log']) assert.equal(why(type), 'Task lists and trackers are not available yet.');
-  for (const type of ['start', 'handoff']) assert.equal(why(type), 'Builds start from the Agent Room for now.');
+  for (const type of ['start', 'handoff', 'ask']) assert.equal(why(type), 'Only the Executive can do this.');
+  assert.match(why('bug'), /project folder/);
+  assert.match(why('log'), /tracker/);
   assert.equal(why('rm -rf'), 'Hub does not know this action.');
   assert.equal(parseReply(json({ actions: ['note', null, { text: 'x' }] }), TASKS).actions.length, 3);
   assert.equal(parseReply(json({ actions: [{ type: 'note', text: 'x'.repeat(301) }] }), TASKS).actions[0].state, 'refused');
