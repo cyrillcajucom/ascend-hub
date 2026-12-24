@@ -23,6 +23,14 @@ export function subagentEvent(agentId, event) {
   return null;
 }
 
+// What this conversation can be continued with later, from the event each CLI opens its stream with.
+export function conversationId(agentId, event) {
+  const id = agentId === 'codex' ? event.type === 'thread.started' && event.thread_id
+    : agentId === 'claude' ? event.type === 'system' && event.subtype === 'init' && event.session_id
+    : event.event === 'init' && event.conversation_id;
+  return typeof id === 'string' && id ? id : null;
+}
+
 // Tokens (and cost, when the CLI reports it) for one finished turn; Antigravity reports tokens only.
 export function usageEvent(agentId, event) {
   if (agentId === 'claude' && event.type === 'result' && event.usage) {

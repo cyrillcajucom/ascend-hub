@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { deskPrompt, parseReply, relevantNotes } from '../../scripts/agent-room/brain-prompt.mjs';
-import { AGY_COMMAND_CHARS, escapedLength, MAX_PROMPT_CHARS } from '../../scripts/agent-room/prompts.mjs';
+import { MAX_PROMPT_CHARS } from '../../scripts/agent-room/prompts.mjs';
 import { json } from './helpers.mjs';
 
 const TASKS = { id: 'tasks-aaaaaa', name: 'Tasks', repo: null };
@@ -27,7 +27,6 @@ test('the prompt fits every AI, even when everything is quotes', () => {
     assert.ok(prompt.length <= MAX_PROMPT_CHARS, agent);
     assert.ok(prompt.includes(big), `${agent}: the question itself is never cut`);
   }
-  assert.ok(escapedLength(deskPrompt({ ...args, agent: 'agy' })) <= AGY_COMMAND_CHARS);
 });
 
 test('the prompt says who and where the AI is, and what it may do', () => {

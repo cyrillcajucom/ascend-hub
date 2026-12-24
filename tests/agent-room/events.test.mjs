@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { claudeResultText, parseJsonLine, streamResultText, subagentEvent, usageEvent } from '../../scripts/agent-room/events.mjs';
+import { claudeResultText, conversationId, parseJsonLine, streamResultText, subagentEvent, usageEvent } from '../../scripts/agent-room/events.mjs';
 
 // Trimmed from real `claude -p --output-format stream-json --verbose` and `codex exec --json` output (spike, 2026-10-13).
 const CLAUDE = {
@@ -19,6 +19,14 @@ const CODEX = {
 test('parses JSON lines and ignores anything else', () => {
   assert.deepEqual(parseJsonLine('{"a":1}'), { a: 1 });
   for (const bad of ['', 'plain text', '{broken', '[1,2]', 'null']) assert.equal(parseJsonLine(bad), null, bad);
+});
+
+test('the id a conversation can be continued with, as each tool reports it', () => {
+  assert.equal(conversationId('codex', { type: 'thread.started', thread_id: 'a' }), 'a');
+  assert.equal(conversationId('claude', { type: 'system', subtype: 'init', session_id: 'b' }), 'b');
+  assert.equal(conversationId('agy', { event: 'init', conversation_id: 'c', init: {} }), 'c');
+  assert.equal(conversationId('codex', { type: 'turn.completed' }), null);
+  assert.equal(conversationId('claude', CLAUDE.started), null);
 });
 
 test('Claude sub-agent lifecycle becomes started, progress and finished', () => {

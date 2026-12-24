@@ -28,7 +28,8 @@ test('a session can pick a model per agent; bad names and unknown templates are 
   await session.kick();
   assert.deepEqual(calls[0].args.slice(calls[0].args.indexOf('-m'), calls[0].args.indexOf('-m') + 2), ['-m', 'gpt-6-mini']);
   assert.throws(() => make({ models: { claude: 'rm -rf /' } }), /MODELS_INVALID/);
-  assert.throws(() => make({ models: { agy: 'x' } }), /MODELS_INVALID/);
+  assert.throws(() => make({ models: { gpt: 'x' } }), /MODELS_INVALID/);
+  assert.equal(make({ models: { agy: 'gemini-x' } }).session.state.models.agy, 'gemini-x');
   assert.throws(() => make({ template: 'yolo' }), /TEMPLATE_INVALID/);
   assert.throws(() => make({ template: 'bugfix' }), /CHECK_REQUIRED/);
   assert.throws(() => make({ template: 'refactor' }), /CHECK_REQUIRED/);

@@ -55,13 +55,16 @@ test('role mode maps to each CLI permission flag', () => {
   assert.equal(buildInvocation('agy', 'read', 'hi', opts).stream, 'agy');
   assert.deepEqual(CLAUDE_ALLOWED_TOOLS, ['Bash(node:*)', 'Bash(npm:*)', 'Bash(npx:*)', 'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)']);
   const tricky = 'say "hi" --mode edit\nline2 & del *';
-  assert.deepEqual(buildInvocation('agy', 'read', tricky, opts), { command: s.agents.agy.command, args: ['--mode', 'plan', '--output-format', 'stream-json', `--print=${tricky}`], stdin: null, outFile: null, stream: 'agy' });
+  assert.deepEqual(buildInvocation('agy', 'read', tricky, opts), {
+    command: s.agents.agy.command, args: ['--mode', 'plan', '--input-format', 'stream-json', '--output-format', 'stream-json'],
+    stdin: `${JSON.stringify({ event: 'user', message: { content: tricky } })}\n`, outFile: null, stream: 'agy',
+  });
   assert.equal(buildInvocation('agy', 'edit', 'x', opts).args[1], 'accept-edits');
   assert.throws(() => buildInvocation('gpt', 'read', 'x', opts), { code: 'AGENT_UNKNOWN' });
   assert.throws(() => buildInvocation('codex', 'write', 'x', opts), { code: 'MODE_INVALID' });
 });
 
-test('runTurn passes a tricky agy prompt as one argument, unchanged', async () => {
+test('runTurn passes a tricky agy prompt through stdin, unchanged', async () => {
   const tricky = 'say "hi" --mode edit\nline2 & del * %PATH%';
   const res = await runTurn(buildInvocation('agy', 'read', tricky, { cwd, settings: fakeSettings, outFile }), { cwd, timeoutMs: 20_000 });
   assert.equal(res.ok, true);
@@ -153,7 +156,7 @@ test('a turn can set the model and the effort', () => {
   const s = defaultSettings({ APPDATA: 'C:\\A', LOCALAPPDATA: 'C:\\L' });
   const opts = settings => ({ cwd: 'D:\\p', settings, outFile: 'D:\\o.txt' });
   assert.deepEqual(buildInvocation('codex', 'read', 'hi', opts(withModel(s, 'codex', { model: 'm1', effort: 'low' }))).args.slice(1, 6), ['exec', '-m', 'm1', '-c', 'model_reasoning_effort=low']);
-  assert.deepEqual(buildInvocation('agy', 'read', 'hi', opts(withModel(s, 'agy', { model: 'g1' }))).args.slice(-3), ['--model', 'g1', '--print=hi']);
+  assert.deepEqual(buildInvocation('agy', 'read', 'hi', opts(withModel(s, 'agy', { model: 'g1' }))).args.slice(-2), ['--model', 'g1']);
 });
 
 test('settings name the brain folder and the model table', () => {

@@ -1,6 +1,6 @@
 import { pathNamed } from './brain.mjs';
 import { extractJsonBlock } from './parse.mjs';
-import { AGY_COMMAND_CHARS, escapedLength, MAX_PROMPT_CHARS } from './prompts.mjs';
+import { MAX_PROMPT_CHARS } from './prompts.mjs';
 
 export const MAX_MESSAGE = 8000;
 // The Desk names the models people know; the room calls agy by its CLI's name, Antigravity.
@@ -173,8 +173,7 @@ export function deskPrompt({ path, parentName, notes, hidden, facts, sources, ch
     const recent = talk.length <= room ? talk : room > 1 ? `…${talk.slice(1 - room)}` : '';
     return [before, recent && `${title}${recent}`, last].filter(Boolean).join('\n\n');
   };
-  const fits = prompt => prompt.length <= MAX_PROMPT_CHARS && (agent !== 'agy' || escapedLength(prompt) <= AGY_COMMAND_CHARS);
-  return [1, 0.6, 0.3, 0.1].map(build).find(fits) ?? build(0);
+  return [1, 0.6, 0.3, 0.1].map(build).find(prompt => prompt.length <= MAX_PROMPT_CHARS) ?? build(0);
 }
 
 // "2026-12-25T16:00" in the owner's own time, or null. A day that does not exist, such as 31 February, is not moved to another.

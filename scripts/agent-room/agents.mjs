@@ -72,17 +72,22 @@ export function mergeSettings(base, override = {}, warn = console.warn) {
 // addDirs: other folders a read turn may look at (a session's other repo worktrees).
 // chat: a Desk turn. It runs without the owner's plugins, leaves nothing in the CLI's own history, and Claude can only
 // open files when the path has a project folder (chat.files).
-export function buildInvocation(agentId, mode, prompt, { cwd, settings, outFile, subagents = true, connectors = [], addDirs = [], chat }) {
+// resume: the id of an earlier conversation (events.mjs, conversationId) to go on with; the prompt is then its next message.
+export function buildInvocation(agentId, mode, prompt, { cwd, settings, outFile, subagents = true, connectors = [], addDirs = [], chat, resume }) {
   const agent = settings.agents[agentId];
   if (!agent) throw roomError('AGENT_UNKNOWN', String(agentId));
   if (mode !== 'read' && mode !== 'edit') throw roomError('MODE_INVALID', String(mode));
   const edit = mode === 'edit';
   if (agentId === 'codex') {
     // Codex has no working switch for sub-agents (--disable multi_agent still spawned them in the spike).
+    const model = ['-m', agent.model, ...(agent.effort ? ['-c', `model_reasoning_effort=${agent.effort}`] : [])];
+    const mcp = codexMcp(connectors, settings.envFile);
     return {
       command: agent.command,
-      args: [...agent.prefixArgs, 'exec', '-m', agent.model, ...(agent.effort ? ['-c', `model_reasoning_effort=${agent.effort}`] : []), '--sandbox', edit ? 'workspace-write' : 'read-only', '--skip-git-repo-check', ...(chat ? ['--ephemeral'] : []), '--json', '-C', cwd, '-o', outFile,
-        ...codexMcp(connectors, settings.envFile), '-'],
+      // `exec resume` takes fewer flags: the sandbox and the folder must come before it.
+      args: resume
+        ? [...agent.prefixArgs, 'exec', '--sandbox', edit ? 'workspace-write' : 'read-only', '--skip-git-repo-check', '-C', cwd, 'resume', ...model, '--json', '-o', outFile, ...mcp, resume, '-']
+        : [...agent.prefixArgs, 'exec', ...model, '--sandbox', edit ? 'workspace-write' : 'read-only', '--skip-git-repo-check', ...(chat ? ['--ephemeral'] : []), '--json', '-C', cwd, '-o', outFile, ...mcp, '-'],
       stdin: prompt,
       outFile,
       stream: 'codex',
@@ -96,7 +101,7 @@ export function buildInvocation(agentId, mode, prompt, { cwd, settings, outFile,
     const permission = edit ? 'acceptEdits' : mcp.allowed.length || chat ? 'default' : 'plan';
     return {
       command: agent.command,
-      args: [...agent.prefixArgs, '-p', ...(agent.model ? ['--model', agent.model] : []), '--output-format', 'stream-json', '--verbose', '--permission-mode', permission,
+      args: [...agent.prefixArgs, '-p', ...(resume ? ['--resume', resume] : []), ...(agent.model ? ['--model', agent.model] : []), '--output-format', 'stream-json', '--verbose', '--permission-mode', permission,
         ...(chat ? ['--safe-mode', '--no-session-persistence', '--tools', chat.files ? 'Read,Grep,Glob' : ''] : []),
         '--disallowedTools', 'PowerShell', ...(subagents ? [] : ['Agent']), ...(allowed.length ? ['--allowedTools', ...allowed] : []), ...mcp.args,
         ...addDirs.flatMap(d => ['--add-dir', d])],
@@ -105,9 +110,16 @@ export function buildInvocation(agentId, mode, prompt, { cwd, settings, outFile,
       stream: 'claude',
     };
   }
-  // agy does not read the prompt from stdin; it must be attached to --print. Its stream-json carries tool calls and the reply.
+  // As one JSON line on stdin the prompt is not bound to what fits on a command line. The stream carries tool calls and the reply.
   // Never add --disable-slash-commands: it turns plan mode off, and a turn that may only read can then write files.
-  return { command: agent.command, args: [...agent.prefixArgs, '--mode', edit ? 'accept-edits' : 'plan', '--output-format', 'stream-json', ...addDirs.map(d => `--add-dir=${d}`), ...(agent.model ? ['--model', agent.model] : []), `--print=${prompt}`], stdin: null, outFile: null, stream: 'agy' };
+  return {
+    command: agent.command,
+    args: [...agent.prefixArgs, '--mode', edit ? 'accept-edits' : 'plan', '--input-format', 'stream-json', '--output-format', 'stream-json', ...(resume ? ['--conversation', resume] : []),
+      ...addDirs.map(d => `--add-dir=${d}`), ...(agent.model ? ['--model', agent.model] : [])],
+    stdin: `${JSON.stringify({ event: 'user', message: { content: prompt } })}\n`,
+    outFile: null,
+    stream: 'agy',
+  };
 }
 
 export function killTree(child) {

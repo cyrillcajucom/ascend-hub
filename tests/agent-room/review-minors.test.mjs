@@ -4,7 +4,6 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { AGY_COMMAND_CHARS, buildPrompt, escapedLength } from '../../scripts/agent-room/prompts.mjs';
 import { RoomSession } from '../../scripts/agent-room/session.mjs';
 import { ensureRoomToken } from '../../scripts/agent-room/token.mjs';
 import { fakeRunTurn, json, tempRoom, testSettings } from './helpers.mjs';
@@ -63,18 +62,6 @@ test('the sign-in check runs from the builds folder, and status names that folde
   } finally {
     await room.close();
   }
-});
-
-test('an Antigravity prompt full of quotes is shortened until it fits the Windows command line', () => {
-  // Every character of these messages and the task doubles when Windows escapes it.
-  const transcript = Array.from({ length: 40 }, (_, i) => ({ at: '', seq: i, from: 'claude', text: '"\\'.repeat(400) }));
-  const args = { stage: 'discuss', roles: null, task: '"'.repeat(4000), planText: '\\'.repeat(6000), transcript };
-  const claude = buildPrompt({ ...args, agent: 'claude' });
-  assert.ok(escapedLength(claude) > AGY_COMMAND_CHARS, 'the unshrunk prompt really is too long once escaped');
-  const agy = buildPrompt({ ...args, agent: 'agy' });
-  assert.ok(escapedLength(agy) <= AGY_COMMAND_CHARS, `${escapedLength(agy)} > ${AGY_COMMAND_CHARS}`);
-  assert.match(agy, /CONVERSATION SO FAR/, 'only the conversation shrinks');
-  assert.ok(claude.length > agy.length, 'stdin agents keep the full conversation budget');
 });
 
 test('a start that fails after making its worktree removes it again, so the name can be reused', () => {

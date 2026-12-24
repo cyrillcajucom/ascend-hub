@@ -1,6 +1,6 @@
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { DEFAULT_MODELS } from '../../scripts/agent-room/models.mjs';
 
 export function testSettings(buildsRoot) {
@@ -28,11 +28,14 @@ export function fakeRunTurn(respond, calls = []) {
   return async (invocation, { cwd, signal, timeoutMs, onEvent }) => {
     const agent = invocation.command.replace('fake-', '');
     const mode = invocation.args.some(a => ['workspace-write', 'acceptEdits', 'accept-edits'].includes(a)) ? 'edit' : 'read';
-    const prompt = invocation.stdin ?? invocation.args.find(a => a.startsWith('--print=')).slice('--print='.length);
+    const prompt = agent === 'agy' ? JSON.parse(invocation.stdin).message.content : invocation.stdin;
     const call = { agent, mode, stage: stageOf(prompt), prompt, cwd, timeoutMs, args: invocation.args };
     calls.push(call);
     const reply = await respond({ ...call, cwd, signal, emit: event => onEvent?.(event) });
-    for (const [file, content] of Object.entries(reply.files ?? {})) writeFileSync(join(cwd, file), content);
+    for (const [file, content] of Object.entries(reply.files ?? {})) {
+      mkdirSync(dirname(join(cwd, file)), { recursive: true });
+      writeFileSync(join(cwd, file), content);
+    }
     const ok = reply.ok ?? !reply.aborted;
     return { ok, text: reply.text ?? '', stderr: '', error: null, code: ok ? 0 : 1, timedOut: false, aborted: Boolean(reply.aborted), durationMs: 1 };
   };

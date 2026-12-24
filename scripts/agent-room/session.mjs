@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { basename, dirname, join } from 'node:path';
 import { buildInvocation, runTurn as realRunTurn } from './agents.mjs';
 import { chooseConnectors } from './connectors.mjs';
-import { errorText, RATE_LIMITED, shellCommands, skillReads, subagentEvent, usageEvent } from './events.mjs';
+import { conversationId, errorText, RATE_LIMITED, shellCommands, skillReads, subagentEvent, usageEvent } from './events.mjs';
 import { dangerousCommand } from './guard.mjs';
 import { AGENT_IDS, extractJsonBlock, isReady, validateJudge, validatePlan, validateProgress, validateReassign, validateRoles, validateVerdict } from './parse.mjs';
 import { PROJECT_NAME, resolveDebateFolder, resolveProjectDir, resolveRepo, roomError } from './paths.mjs';
@@ -60,7 +60,7 @@ function cleanModels(value) {
   const models = {};
   for (const [agent, model] of Object.entries(value)) {
     if (model === '' || model === null) continue;
-    if (!['codex', 'claude'].includes(agent) || typeof model !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,59}$/.test(model)) throw roomError('MODELS_INVALID', `${agent}: ${model}`);
+    if (!AGENT_IDS.includes(agent) || typeof model !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,59}$/.test(model)) throw roomError('MODELS_INVALID', `${agent}: ${model}`);
     models[agent] = model;
   }
   return models;
@@ -89,9 +89,6 @@ export class RoomSession {
     this.transcript = transcript;
     // One per running turn or check; a race runs several at once.
     this.controllers = new Set();
-    this.turnUsage = {};
-    this.turnReads = {};
-    this.turnErrors = {};
     this.lastQuota = {};
     this.retryTimer = null;
     this.loop = null;
@@ -355,7 +352,8 @@ export class RoomSession {
   }
 
   // Every message gets a seq (for "what is new"); routing fields tell the deck where to draw it.
-  say(from, text, { to, kind, by, sub, usage } = {}) {
+  // task: the number of the plan task the message is about.
+  say(from, text, { to, kind, by, sub, usage, task } = {}) {
     const last = this.transcript.at(-1)?.seq ?? this.transcript.length;
     const message = { at: new Date().toISOString(), seq: last + 1, from, text };
     if (to !== undefined) message.to = to;
@@ -363,6 +361,7 @@ export class RoomSession {
     if (by) message.by = by;
     if (sub) message.sub = sub;
     if (usage) message.usage = usage;
+    if (task) message.task = task;
     this.transcript.push(message);
     appendJsonLine(join(this.dir, 'transcript.jsonl'), message);
   }
@@ -375,12 +374,13 @@ export class RoomSession {
   view() { return { ...this.state, attention: attention(this.state, this.transcript), transcript: this.transcript.slice(-200) }; }
 
   // Sub-agent progress only updates the CRT (saved at most once a second); start and finish also go to the transcript.
-  onAgentEvent(agent, event) {
-    const used = usageEvent(agent, event);
-    if (used) this.turnUsage[agent] = used;
-    for (const id of skillReads(agent, event)) this.turnReads[agent]?.add(id);
+  // record: what this one turn used, read, reported as errors and can be continued with; two turns of an AI may run at once.
+  onAgentEvent(agent, event, record) {
+    record.usage = usageEvent(agent, event) ?? record.usage;
+    record.conversation = conversationId(agent, event) ?? record.conversation;
+    for (const id of skillReads(agent, event)) record.reads.add(id);
     const failed = errorText(agent, event);
-    if (failed) this.turnErrors[agent]?.push(failed);
+    if (failed) record.errors.push(failed);
     const quota = agent === 'claude' ? claudeQuota(event) : null;
     if (quota) {
       this.lastQuota.claude = quota;
@@ -431,14 +431,14 @@ export class RoomSession {
   }
 
   // Turns, work time and tokens per agent; the budget limits read these.
-  countTurn(agent, durationMs = 0) {
+  countTurn(agent, durationMs = 0, usage = null) {
     const state = this.state;
     state.turns = (state.turns ?? 0) + 1;
     state.workMs = (state.workMs ?? 0) + durationMs;
     const total = ((state.usage ??= {})[agent] ??= { turns: 0, tokens: 0, costUsd: 0 });
     total.turns += 1;
-    total.tokens += this.turnUsage[agent]?.tokens ?? 0;
-    total.costUsd += this.turnUsage[agent]?.costUsd ?? 0;
+    total.tokens += usage?.tokens ?? 0;
+    total.costUsd += usage?.costUsd ?? 0;
   }
 
   pauseWith(reason, extra = {}) {
@@ -516,25 +516,26 @@ export class RoomSession {
   }
 
   // A side turn (race or parallel task) runs in its own worktree (cwd), leaves the deck's active agent alone and reports failure instead of pausing.
-  // task: the plan task this turn works on, so the skills the agent opens are recorded on it.
-  async turn(agent, mode, prompt, activity, to = [], { cwd = this.state.projectDir, side = false, task = null } = {}) {
+  // task: the plan task this turn works on, so the skills the agent opens are recorded on it, and the conversation it can go on with.
+  // resume: { id, prompt } goes on with an earlier conversation; when that fails, the retry is a new one with the whole prompt.
+  async turn(agent, mode, prompt, activity, to = [], { cwd = this.state.projectDir, side = false, task = null, resume = null } = {}) {
     for (let attempt = 1; attempt <= 2; attempt++) {
       if (this.state.stage === 'stopped') return null;
       const hit = sessionLimitHit(this.state);
       if (hit) {
-        this.pauseWith(hit.reason, { kind: hit.kind });
+        if (!this.state.pause) this.pauseWith(hit.reason, { kind: hit.kind });
         return null;
       }
       if (!side) this.setActive(agent, activity);
-      this.turnUsage[agent] = null;
-      this.turnReads[agent] = new Set();
-      this.turnErrors[agent] = [];
+      const record = { usage: null, reads: new Set(), errors: [], conversation: null };
+      const goOn = attempt === 1 ? resume : null;
+      const outFile = join(this.dir, `last-${randomBytes(4).toString('hex')}.txt`);
       const controller = new AbortController();
       this.controllers.add(controller);
       const chosen = this.state.models?.[agent];
       const settings = chosen ? { ...this.settings, agents: { ...this.settings.agents, [agent]: { ...this.settings.agents[agent], model: chosen } } } : this.settings;
-      const invocation = buildInvocation(agent, mode, prompt, {
-        cwd, settings, outFile: join(this.dir, 'codex-last.txt'), subagents: this.state.subagents?.claude !== false, connectors: this.connectors,
+      const invocation = buildInvocation(agent, mode, goOn?.prompt ?? prompt, {
+        cwd, settings, outFile, resume: goOn?.id, subagents: this.state.subagents?.claude !== false, connectors: this.connectors,
         // A read turn in a session with several repos may look at every repo's worktree; an edit turn stays in its own.
         addDirs: mode === 'read' ? this.repoList.map(r => r.dir).filter(d => d !== cwd) : [],
       });
@@ -543,24 +544,28 @@ export class RoomSession {
       // shortcut: the command is seen when the CLI reports it, so a fast one may already have run; the turn is still killed.
       let blocked = null;
       const onEvent = event => {
-        this.onAgentEvent(agent, event);
+        this.onAgentEvent(agent, event, record);
         if (blocked) return;
         blocked = shellCommands(agent, event).map(c => dangerousCommand(c, cwd)).find(Boolean) ?? null;
         if (blocked) controller.abort();
       };
       const result = await this.runTurn(invocation, { cwd, timeoutMs, signal: controller.signal, onEvent });
       this.controllers.delete(controller);
-      if (task) this.noteReads(task, agent);
+      rmSync(outFile, { force: true });
+      if (task) {
+        this.noteReads(task, agent, record.reads);
+        if (mode === 'edit' && record.conversation) task.conversation = { agent, id: record.conversation };
+      }
       if (this.state.stage === 'stopped') return null;
-      if (blocked) return this.blockedTurn(agent, blocked, side, result.durationMs);
+      if (blocked) return this.blockedTurn(agent, blocked, side, result.durationMs, record.usage);
       if (result.aborted) return null;
-      const limited = result.ok ? null : this.rateLimit(agent, result);
-      if (limited) return this.limitedTurn(agent, limited, side);
+      const limited = result.ok ? null : this.rateLimit(agent, result, record.errors);
+      if (limited) return this.limitedTurn(agent, limited, side, task);
       if (!side) this.setActive(null);
-      this.countTurn(agent, result.durationMs);
+      this.countTurn(agent, result.durationMs, record.usage);
       if (result.ok) {
         if (this.state.rateRetries) this.state.rateRetries = 0;
-        this.say(agent, result.text, { to: typeof to === 'function' ? to(result.text) : to, usage: this.turnUsage[agent] });
+        this.say(agent, result.text, { to: typeof to === 'function' ? to(result.text) : to, usage: record.usage, task: task?.id });
         return result.text;
       }
       const why = result.timedOut ? 'timed out' : result.error ?? (result.code === 0 ? 'returned no text' : `exited with code ${result.code}`);
@@ -572,9 +577,9 @@ export class RoomSession {
     return null;
   }
 
-  blockedTurn(agent, { command, why }, side, durationMs) {
+  blockedTurn(agent, { command, why }, side, durationMs, usage) {
     if (!side) this.setActive(null);
-    this.countTurn(agent, durationMs);
+    this.countTurn(agent, durationMs, usage);
     this.say('room', `Stopped ${AGENT_NAMES[agent]}'s turn: it ran \`${command.slice(0, 300)}\`, which ${why}.`);
     // A race or parallel attempt just fails; the main turn pauses so the owner decides.
     if (!side) this.pauseWith(`${AGENT_NAMES[agent]} tried a command the room does not allow (it ${why}). Retry runs the step again; Stop ends the session.`, { kind: 'guard', agent });
@@ -582,24 +587,25 @@ export class RoomSession {
   }
 
   // { retryAt } when a failed turn was the provider refusing work for now, else null.
-  rateLimit(agent, result) {
-    const text = [...(this.turnErrors[agent] ?? []), result.stderr, result.error].filter(Boolean).join('\n');
+  rateLimit(agent, result, errors) {
+    const text = [...errors, result.stderr, result.error].filter(Boolean).join('\n');
     if (result.timedOut || !RATE_LIMITED.test(text)) return null;
     const quota = agent === 'codex' && this.settings.codexHome ? latestCodexQuota(this.settings.codexHome) : this.lastQuota[agent];
     return { retryAt: retryTime(text, quota) };
   }
 
   // A rate-limited turn is not a failure: it is not counted and does not use up the retry; the session waits and runs the step again.
-  limitedTurn(agent, { retryAt }, side) {
+  limitedTurn(agent, { retryAt }, side, task) {
     if (!side) this.setActive(null);
     const name = AGENT_NAMES[agent];
-    // shortcut: a race or parallel attempt that hits a limit counts as a failed attempt; only main turns wait.
+    const when = new Date(retryAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+    // A part that runs beside others waits by itself. shortcut: a race attempt just counts as failed; its rivals go on.
     if (side) {
-      this.say('room', `${name} hit a rate limit; this attempt counts as failed.`);
+      if (task && !task.race) task.limitedUntil = retryAt;
+      this.say('room', task && !task.race ? `${name} hit a limit until ${when}.` : `${name} hit a rate limit; this attempt counts as failed.`, { task: task?.id });
       return null;
     }
     const tries = this.state.rateRetries ?? 0;
-    const when = new Date(retryAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
     if (tries >= AUTO_RETRIES) {
       this.pauseWith(`${name} is still rate-limited after ${tries} automatic retries. Press Retry when it has quota again.`, { kind: 'rate-limit', agent, retryAt: null });
     } else {
@@ -628,8 +634,8 @@ export class RoomSession {
     return block.ok ? validate(block.value) : block;
   }
 
-  noteReads(task, agent) {
-    const read = [...(this.turnReads[agent] ?? [])];
+  noteReads(task, agent, reads) {
+    const read = [...reads];
     if (!read.length) return;
     task.skillsRead ??= {};
     task.skillsRead[agent] = [...new Set([...(task.skillsRead[agent] ?? []), ...read])];
