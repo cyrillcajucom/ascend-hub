@@ -104,7 +104,7 @@ test('the parts of a team get the same passes when they are merged', async () =>
   const { session, reviews } = await run({ sets: ['security'], roles, team: true, tasks: [
     { title: 'A', assignee: 'claude', description: 'd', owns: ['a/'] }, { title: 'B', assignee: 'agy', description: 'e', owns: ['b/'] },
   ] });
-  assert.deepEqual(reviews.map(r => r.pass), ['security', 'security']);
+  assert.deepEqual(reviews.map(r => r.pass).sort(), ['code', 'code', 'security', 'security'], 'a second look for each part, then the role set');
   assert.deepEqual(session.state.plan.tasks.map(t => t.status), ['done', 'done']);
 });
 

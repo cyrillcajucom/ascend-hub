@@ -80,6 +80,11 @@ export function refreshCopy(dir, base, onto) {
   return onto;
 }
 
+// The files that differ between base and HEAD, the first 40.
+export function commitFiles(dir, base) {
+  return git(dir, ['diff', '--name-only', '--no-renames', '-z', base, 'HEAD', '--']).split('\0').filter(Boolean).slice(0, 40);
+}
+
 // Puts these files back to how base has them; one that base does not have is removed. The names go in through stdin, so a long list fits.
 export function restoreFiles(dir, base, files) {
   git(dir, ['add', '-A']);

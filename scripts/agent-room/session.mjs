@@ -710,11 +710,12 @@ export class RoomSession {
     if (text === null) return null;
     let parsed = this.parseWith(text, validate);
     if (parsed.ok) return parsed.value;
-    this.say('room', `Invalid answer: ${parsed.error} Asking once more.`);
+    this.say('room', `Invalid answer: ${parsed.error} Asking once more.`, { task: options.side ? options.task?.id : undefined });
     text = await this.turn(agent, 'read', `${prompt}\n\nYour previous answer was rejected: ${parsed.error}\nReply again with only the corrected json block.`, activity, to, options);
     if (text === null) return null;
     parsed = this.parseWith(text, validate);
     if (parsed.ok) return parsed.value;
+    if (options.side) return null;
     this.pauseWith(`${AGENT_NAMES[agent]} returned invalid JSON twice: ${parsed.error}`);
     return null;
   }
@@ -856,7 +857,8 @@ export class RoomSession {
     const on = new Set(this.setIds);
     const pick = set => AGENT_IDS.find(id => id !== task.assignee && roles.wear?.[id]?.includes(set)) ?? roles.reviewer ?? roles.orchestrator;
     const passes = [];
-    if (roles.reviewer) passes.push({ kind: 'code', agent: roles.reviewer, set: on.has('code-reviewer') ? 'code-reviewer' : null });
+    // A team's parts had their second look before the merge (pool.mjs).
+    if (roles.reviewer && !this.state.team) passes.push({ kind: 'code', agent: roles.reviewer, set: on.has('code-reviewer') ? 'code-reviewer' : null });
     if (on.has('security')) passes.push({ kind: 'security', agent: pick('security'), set: 'security' });
     if (on.has('ui-ux') && ['frontend', 'ui-ux'].includes(task.role)) passes.push({ kind: 'design', agent: pick('ui-ux'), set: 'ui-ux' });
     return passes;
@@ -1392,7 +1394,7 @@ export class RoomSession {
         if (start) resetTo(dir, start);
       }
       for (const t of again) {
-        for (const key of ['commit', 'check', 'lint', 'coverage', 'before', 'raced', 'failures', 'keptGoing', 'extraRounds', 'skillsRead', 'pendingReassign', 'landed', 'tried', 'strays', 'refresh', 'look']) delete t[key];
+        for (const key of ['commit', 'check', 'lint', 'coverage', 'before', 'raced', 'failures', 'keptGoing', 'extraRounds', 'skillsRead', 'pendingReassign', 'landed', 'tried', 'strays', 'refresh', 'look', 'files']) delete t[key];
         Object.assign(t, { status: 'pending', attempts: 0, rounds: 0, notes: '', passed: [], reassigned: false });
       }
       state.stage = 'build';

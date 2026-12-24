@@ -4,7 +4,8 @@ import { existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { copyAttachments } from './attachments.mjs';
 import { outside } from './parts.mjs';
-import { changedFiles, commitAll, conflictMarkers, createWorktree, finishWorktree, headCommit, linkDependencies, refreshCopy, resetTo, restoreFiles, rollback, sameTree, squashMerge, takeDependencies } from './project.mjs';
+import { AGENT_IDS, validateVerdict } from './parse.mjs';
+import { branchDiff, changedFiles, commitAll, commitFiles, conflictMarkers, createWorktree, finishWorktree, headCommit, linkDependencies, refreshCopy, resetTo, restoreFiles, rollback, sameTree, squashMerge, takeDependencies } from './project.mjs';
 import { AGENT_NAMES } from './prompts.mjs';
 import { NEAR_FULL } from './quota.mjs';
 import { installSkills } from './skills.mjs';
@@ -142,7 +143,39 @@ function hold(task, kind, reason, extra = {}) {
   return HELD;
 }
 
-// One round of a part in its copy: its AI works, then the checks. A part that was already built goes on after that.
+// Who can look at a part before it is merged: any AI of this session but its author, the session's reviewer first, then by room left.
+export function lookers(session, task) {
+  const { reviewer } = session.state.roles;
+  return (session.state.agents ?? AGENT_IDS).filter(a => a !== task.assignee && !resting(session, a))
+    .sort((a, b) => (b === reviewer) - (a === reviewer) || session.fullness(a) - session.fullness(b));
+}
+
+// Another company's AI reads the change, and only the change. { ok }, { fail } or HELD; a part nobody else can look at is merged and says so.
+async function secondLook(session, task, copy, head) {
+  if (task.look?.head === head) return { ok: true };
+  const { state } = session;
+  const extra = {
+    task, check: state.check, diff: branchDiff(copy.dir, copy.base, 20_000),
+    look: { files: [...new Set((task.after ?? []).flatMap(id => state.plan.tasks[id - 1].files ?? []))].slice(0, 40), set: session.setIds.includes('code-reviewer') ? 'code-reviewer' : null },
+  };
+  for (const agent of lookers(session, task)) {
+    const verdict = await session.jsonTurn(agent, session.prompt('review', agent, extra), 'second look', validateVerdict, [task.assignee], { cwd: copy.dir, side: true, task });
+    if (!verdict && !session.canRun()) return HELD;
+    if (!verdict) continue;
+    if (verdict.verdict !== 'ok') {
+      task.look = { agent, ok: false, notes: verdict.notes };
+      return { fail: `${AGENT_NAMES[agent]} looked at it and found: ${verdict.notes || 'changes are needed'}` };
+    }
+    task.look = { agent, ok: true, notes: verdict.notes, head };
+    session.save();
+    return { ok: true };
+  }
+  task.look = { skipped: 'no other AI could look at it', head };
+  session.say('room', `Task ${task.id} is merged without a second look: no other AI could look at it.`, { task: task.id });
+  return { ok: true };
+}
+
+// One round of a part in its copy: its AI works, then the checks, then the second look. A part that was already built goes on after that.
 async function work(session, task) {
   const { state } = session;
   const copy = openCopy(session, task);
@@ -162,7 +195,9 @@ async function work(session, task) {
     session.say('room', `Task ${task.id}: checks passed in its own copy (${Math.round(result.ms / 1000)}s).`, { task: task.id });
     session.save();
   }
-  return session.canRun() ? { ok: true } : HELD;
+  if (!session.canRun()) return HELD;
+  const look = await secondLook(session, task, copy, head);
+  return look.ok && !session.canRun() ? HELD : look;
 }
 
 async function build(session, task, copy) {
@@ -291,7 +326,7 @@ async function land(session, task) {
   if (!review) return undo();
   if (!review.ok) return refuse(review.notes);
   state.landed = (state.landed ?? 0) + 1;
-  Object.assign(task, { status: 'done', before, landed: state.landed });
+  Object.assign(task, { status: 'done', before, landed: state.landed, files: commitFiles(projectDir, before) });
   session.save();
   await dropCopy(session, task);
 }

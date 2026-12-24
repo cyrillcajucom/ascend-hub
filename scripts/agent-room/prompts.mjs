@@ -98,6 +98,24 @@ function teamPlanRules(team, coders, size, sets) {
   ].filter(Boolean).join('\n');
 }
 
+// A look at one part by an AI that did not write it. It gets the change and what the part had to do, not the talk around it.
+function lookRules(agent, { task, look, check, diff }, roleSets) {
+  return [
+    `You are ${AGENT_NAMES[agent]}. Another AI wrote one part of a project. Look at it before it is merged.`,
+    `Part ${task.id}: ${task.title}`,
+    cap(task.description, 2000),
+    task.owns ? `It owns: ${task.owns.join(', ')}. The other parts are built by others and may still be missing.` : '',
+    look.files.length ? `It builds on these files, which are merged. Open the ones it uses and compare names, sizes, types and data: ${look.files.join(', ')}` : '',
+    roleRules(look.set, roleSets),
+    check ? `Checks passed: ${check}` : '',
+    'Look for real problems only: bugs, something in the description that is missing, names or data that do not fit the files it builds on. Leave out style, taste and anything another part has to do.',
+    'You may read the files in this folder. Do not edit files or run commands that change anything. Reply with one fenced json block:',
+    '```json\n{"verdict": "ok", "notes": ""}\n```',
+    'Use "changes" when there is a real problem; the notes then say in which file, what goes wrong and what should happen instead.',
+    `\nTHE CHANGE:\n${diff}`,
+  ].filter(Boolean).join('\n');
+}
+
 // The next message in a conversation that already knows the task.
 function goOnRules({ task, ownerNotes }) {
   return [
@@ -143,7 +161,6 @@ function stageRules(stage, agent, roles, extra, roleSets = []) {
       if (extra.team) return teamPlanRules(team, coders, extra.team.size, sets);
       return `You are the orchestrator. Break the owner's task into 1 to 20 small tasks that coders do one at a time, in order.\nThe coders are:\n${team}\nPlan around what each coder can run. Reply with one fenced json block:\n\`\`\`json\n{"tasks": [{"title": "short title", "assignee": "${coders[0] ?? 'claude'}", "description": "what to do and how to check it"}], "options": ["Merge tasks 1 and 2", "Add a test task"]}\n\`\`\`\noptions lists 2 to 4 short changes the owner might want instead (each under 160 characters). If the owner asked for changes in the conversation, apply them.\n${extra.repos?.length ? 'Several repos: give every task "repo" with one id from REPOSITORIES. A task changes only its own repo, so split work that spans repos into one task per repo.\n' : ''}${coders.length > 1 && !extra.repos?.length ? 'For at most one hard task where approaches may differ, add "race": true: every coder then attempts it in parallel and the best attempt is kept. Races cost one attempt per coder, so use them sparingly.\n' : ''}${sets ? `Role sets:\n${sets}\nGive each task that fits a set a "role" with that set's id, and assign it to an agent who wears that set when there is one. Leave "role" out for other tasks.\n` : ''}Do not edit files.`;
     case 'build':
-      if (extra.goOn) return goOnRules(extra);
       return [
         `You are a coder. You ${CAPABILITIES[agent]}.`,
         `Do ONLY task ${extra.task.id}: ${extra.task.title}`,
@@ -254,8 +271,9 @@ function templateRules(stage, extra) {
 }
 
 export function buildPrompt({ stage, agent, roles, task, planText = '', transcript = [], extra = {}, memory = [], roleSets = [] }) {
-  // It already has everything else.
-  if (extra.goOn) return `Room stage: ${stage}\n${stageRules(stage, agent, roles, extra, roleSets)}`;
+  // One already has everything else, the other must not see it.
+  if (extra.goOn) return `Room stage: ${stage}\n${goOnRules(extra)}`;
+  if (extra.look) return `Room stage: ${stage}\n${lookRules(agent, extra, roleSets)}`;
   const mine = rolesOf(agent, roles);
   const fixed = [
     `Room stage: ${stage}`,
