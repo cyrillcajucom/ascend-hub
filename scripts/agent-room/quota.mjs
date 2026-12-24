@@ -83,10 +83,10 @@ export function parseAgyUsage(text, model = '') {
   return quota.fiveHour || quota.weekly ? quota : null;
 }
 
-// Costs no AI turn. null when the command fails or says something else.
+// Costs no AI turn. null when the command fails or says something else. It takes 10 s, and more while all AIs start at once.
 export function readAgyQuota({ agents: { agy } }) {
   return new Promise(resolve => {
-    execFile(agy.command, [...agy.prefixArgs, 'usage'], { timeout: 20_000, windowsHide: true, encoding: 'utf8' }, (error, stdout) => resolve(error ? null : parseAgyUsage(stdout, agy.model)));
+    execFile(agy.command, [...agy.prefixArgs, 'usage'], { timeout: 60_000, windowsHide: true, encoding: 'utf8' }, (error, stdout) => resolve(error ? null : parseAgyUsage(stdout, agy.model)));
   });
 }
 
