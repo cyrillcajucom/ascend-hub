@@ -3,7 +3,7 @@ import { AGENT_NAMES } from './prompts.mjs';
 
 export const GATES = { 'gate-roles': 'roles', 'gate-plan': 'plan', 'gate-race': 'race', 'gate-result': 'result' };
 
-const names = ids => {
+export const names = ids => {
   const list = ids.map(id => AGENT_NAMES[id]);
   return list.length > 1 ? `${list.slice(0, -1).join(', ')} and ${list.at(-1)}` : list[0];
 };

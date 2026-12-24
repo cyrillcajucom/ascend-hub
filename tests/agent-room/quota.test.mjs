@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { claudeQuota, codexQuotaFromLog, fullness, latestCodexQuota, quotaWarning, retryTime } from '../../scripts/agent-room/quota.mjs';
+import { claudeQuota, codexQuotaFromLog, fullness, latestCodexQuota, parseAgyUsage, quotaWarning, readAgyQuota, retryTime } from '../../scripts/agent-room/quota.mjs';
 
 const CLAUDE_EVENT = {
   type: 'rate_limit_event',
@@ -153,4 +153,21 @@ test('fullness is the fuller live window; a window that has reset counts as empt
   assert.equal(fullness(null, now), 0);
   assert.equal(fullness({ fiveHour: { usedPercent: 20, resetsAt: null }, weekly: { usedPercent: 60, resetsAt: '2026-12-23T00:00:00Z' } }, now), 60);
   assert.equal(fullness({ fiveHour: { usedPercent: 99, resetsAt: '2026-12-22T09:00:00Z' }, weekly: { usedPercent: 10, resetsAt: null } }, now), 10);
+});
+
+const AGY = 'Gemini Models\tWeekly Limit Remaining\t59%\t2026-12-29T04:20:56Z\nGemini Models\tFive Hour Limit Remaining\t100%\t2026-12-24T06:11:28Z\nClaude and GPT models\tWeekly Limit Remaining\t10%\t\n';
+
+test('Gemini\'s limits are read as percent used', () => {
+  assert.deepEqual(parseAgyUsage(AGY), { weekly: { usedPercent: 41, resetsAt: '2026-12-29T04:20:56.000Z' }, fiveHour: { usedPercent: 0, resetsAt: '2026-12-24T06:11:28.000Z' } });
+  assert.deepEqual(parseAgyUsage(AGY, 'claude-opus-5-5-high'), { weekly: { usedPercent: 90, resetsAt: null }, fiveHour: null });
+  assert.equal(parseAgyUsage('something else'), null);
+  assert.equal(parseAgyUsage(AGY.replace('59%', 'lots').replace('100%', '-')), null);
+});
+
+test('a usage command that fails or says nothing gives no reading', async () => {
+  const settings = args => ({ agents: { agy: { command: process.execPath, prefixArgs: ['-e', args, '--'] } } });
+  assert.equal((await readAgyQuota(settings(`console.log(${JSON.stringify(AGY)})`))).weekly.usedPercent, 41);
+  assert.equal(await readAgyQuota(settings('process.exit(1)')), null);
+  assert.equal(await readAgyQuota(settings('')), null);
+  assert.equal(await readAgyQuota({ agents: { agy: { command: 'no-such-program', prefixArgs: [] } } }), null);
 });

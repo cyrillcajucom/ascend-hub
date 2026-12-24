@@ -14,7 +14,7 @@ import { connectorList } from './connectors.mjs';
 import { AGENT_IDS } from './parse.mjs';
 import { listDebateFolders, listRepos, resolveRepo, roomDataDir, roomError } from './paths.mjs';
 import { finishWorktree, producedBlob, producedFiles, producedZip, projectFile, projectFiles, rootCommit, suggestCheck } from './project.mjs';
-import { claudeQuota, fullness, latestCodexQuota, quotaWarning } from './quota.mjs';
+import { claudeQuota, fullness, latestCodexQuota, quotaWarning, readAgyQuota } from './quota.mjs';
 import { memoryPullRequest, readMemory, writeMemory } from './memory.mjs';
 import { attentionNotifier, phonePush } from './notify.mjs';
 import { replyWatcher } from './phone.mjs';
@@ -187,7 +187,9 @@ export function idleFromEnv(env) {
   return env.ASCEND_ROOM_IDLE_MS !== undefined && Number.isFinite(value) && value >= 0 ? value : 30 * 60_000;
 }
 
-export async function startRoomServer({ dataDir, settings, runTurn = realRunTurn, probe, fetchImpl = globalThis.fetch, port = 5181, idleMs = 30 * 60_000, probeTtlMs = PROBE_TTL_MS, queueMs = 15_000, tickMs = 15_000, replyMs = 10_000, now = Date.now, token = randomBytes(32).toString('hex') }) {
+export async function startRoomServer({ dataDir, settings, runTurn: runCli = realRunTurn, probe, fetchImpl = globalThis.fetch, port = 5181, idleMs = 30 * 60_000, probeTtlMs = PROBE_TTL_MS, queueMs = 15_000, tickMs = 15_000, replyMs = 10_000, now = Date.now, token = randomBytes(32).toString('hex') }) {
+  // Gemini's stream does not name its limits, so they are asked for after its turns.
+  const runTurn = (invocation, options) => runCli(invocation, options).finally(() => { if (invocation.stream === 'agy') void refreshAgyQuota(); });
   // The readiness probe is a real turn, so it also refreshes Claude's quota before any session runs.
   const probeOne = probe ?? (id => probeAgent(id, settings, runTurn, event => {
     const value = id === 'claude' ? claudeQuota(event) : null;
@@ -219,6 +221,13 @@ export async function startRoomServer({ dataDir, settings, runTurn = realRunTurn
     codexQuotaAt = Date.now();
     const value = latestCodexQuota(settings.codexHome);
     if (value) recordQuota('codex', value);
+  };
+  let agyQuotaAt = 0;
+  const refreshAgyQuota = async () => {
+    if (Date.now() - agyQuotaAt < 5 * 60_000) return;
+    agyQuotaAt = Date.now();
+    const value = await readAgyQuota(settings);
+    if (value) recordQuota('agy', value);
   };
   // A Claude probe is a real (tiny) turn, so a manual refresh asks at most once a minute.
   let claudeProbedAt = 0;
@@ -357,6 +366,7 @@ export async function startRoomServer({ dataDir, settings, runTurn = realRunTurn
       if (route === 'POST /quota/refresh') {
         codexQuotaAt = 0;
         refreshCodexQuota();
+        await refreshAgyQuota();
         // During a session Claude's own turns keep its reading current.
         const claude = !busy() && Date.now() - claudeProbedAt >= 60_000;
         if (claude) {

@@ -76,3 +76,31 @@ test('a restarted room resumes a debate at the turn it reached', async () => {
   assert.deepEqual(calls.map(c => `${c.agent}:${c.stage}`), ['claude:critique', 'agy:critique', 'codex:verdict']);
   assert.equal(restored.state.stage, 'done');
 });
+
+const picks = list => {
+  let n = 0;
+  return ({ stage }) => ({ text: stage === 'opening' ? `My reasons.\n\`\`\`json\n{"pick": "${list[n++]}"}\n\`\`\`` : stage });
+};
+
+test('a debate ends after the first answers when all pick the same', async () => {
+  const same = setup(picks(['SQLite', 'use sqlite.', 'Go with SQLite']));
+  const session = RoomSession.create(same.opts, { mode: 'debate', question: 'SQLite or Supabase?', folder: same.folder });
+  await session.kick();
+  assert.deepEqual(same.calls.map(c => c.stage), ['opening', 'opening', 'opening', 'verdict']);
+  assert.match(same.calls[0].prompt, /"pick"/);
+  assert.match(same.calls[3].prompt, /all picked the same/i);
+  assert.match(session.transcript.map(m => m.text).join('\n'), /All picked the same/);
+  assert.equal(session.state.stage, 'done');
+  const other = setup(picks(['SQLite', 'SQLite', 'Supabase']));
+  await RoomSession.create(other.opts, { mode: 'debate', question: 'q', folder: other.folder }).kick();
+  assert.equal(other.calls.length, 7);
+  assert.doesNotMatch(other.calls[6].prompt, /all picked the same/i);
+});
+
+test('a debate that went on after a restart still knows the first picks', async () => {
+  const { calls, folder, opts } = setup(picks(['SQLite']));
+  const session = RoomSession.create(opts, { mode: 'debate', question: 'q', folder });
+  Object.assign(session.state, { debateTurns: 2, picks: ['sqlite', 'SQLite'] });
+  await session.kick();
+  assert.deepEqual(calls.map(c => c.stage), ['opening', 'verdict']);
+});

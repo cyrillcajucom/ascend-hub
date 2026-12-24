@@ -5,11 +5,11 @@ import { buildInvocation, runTurn as realRunTurn } from './agents.mjs';
 import { chooseConnectors } from './connectors.mjs';
 import { conversationId, errorText, RATE_LIMITED, shellCommands, skillReads, subagentEvent, usageEvent } from './events.mjs';
 import { dangerousCommand } from './guard.mjs';
-import { AGENT_IDS, extractJsonBlock, isReady, validateJudge, validatePlan, validateProgress, validateReassign, validateRoles, validateVerdict } from './parse.mjs';
+import { AGENT_IDS, extractJsonBlock, isReady, readPick, samePick, validateJudge, validatePlan, validateProgress, validateReassign, validateRoles, validateVerdict } from './parse.mjs';
 import { PROJECT_NAME, resolveDebateFolder, resolveProjectDir, resolveRepo, roomError } from './paths.mjs';
 import { branchDiff, commitAll, commitDiff, createProject, createWorktree, suggestCheck, deleteBranch, excludeFromGit, fastForward, finishWorktree, githubItem, headCommit, lastCommitDiff, linkDependencies, openPullRequest, postPrReview, renderPlan, resetTo, rollback, rootCommit, runCheck, workingDiff, coveragePercent, trackedFiles } from './project.mjs';
 import { AGENT_NAMES, buildPrompt } from './prompts.mjs';
-import { attention, GATES } from './attention.mjs';
+import { attention, GATES, names } from './attention.mjs';
 import { cleanLimits, DEFAULT_LIMITS, sessionLimitHit } from './limits.mjs';
 import { addNotes, memoryKey, readMemory, splitProposal } from './memory.mjs';
 import { claudeQuota, fullness, latestCodexQuota, NEAR_FULL, retryTime } from './quota.mjs';
@@ -17,9 +17,11 @@ import { activeRoleSets, installSkills } from './skills.mjs';
 import { recordOffers, recordRead } from './skill-usage.mjs';
 import { attachmentLines, cleanAttachments, copyAttachments, saveAttachments, taskReferences } from './attachments.mjs';
 import { DEFAULT_TEAM, MAX_TEAM } from './parts.mjs';
+import { pastTurns, previewOf } from './estimate.mjs';
 import { dropParts, handOver, runPool, settle } from './pool.mjs';
 import { MAX_ANSWER, take } from './questions.mjs';
-import { names, rolesForWay } from './way.mjs';
+import { readSessions } from './scorecard.mjs';
+import { rolesForWay } from './way.mjs';
 import { MAX_WRONG, newCode, phoneChoices } from './phone.mjs';
 import { capturePreview, findBrowser, liveScreen, validatePreview } from './preview.mjs';
 import { appendJsonLine, readJson, readJsonLines, writeJsonAtomic } from './store.mjs';
@@ -545,9 +547,14 @@ export class RoomSession {
     return buildPrompt({
       stage, agent, roles: this.state.roles, task: this.state.task,
       planText: this.state.plan ? renderPlan(this.state.plan.tasks) : '', transcript: this.transcript,
-      extra: { agents: this.agents, template: this.state.template, team: this.state.team && { size: this.teamSize, tasks: this.state.plan?.tasks ?? [] }, attached: attachmentLines(this.state.attachments, this.state.fileRefs), ownerNotes: this.state.ownerNotes, connectors: this.connectors, repos: this.repoList, questions: (this.state.questions ?? []).filter(q => q.answer && !q.closed), ...extra },
+      extra: { agents: this.agents, template: this.state.template, team: this.state.team && { size: this.teamSize, room: this.roomLeft, tasks: this.state.plan?.tasks ?? [] }, attached: attachmentLines(this.state.attachments, this.state.fileRefs), ownerNotes: this.state.ownerNotes, connectors: this.connectors, repos: this.repoList, questions: (this.state.questions ?? []).filter(q => q.answer && !q.closed), ...extra },
       memory: this.projectMemory(), roleSets: this.state.roleSets ?? [],
     });
+  }
+
+  // "Codex 64%, Antigravity 41%": what the coders have left, for those with a reading.
+  get roomLeft() {
+    return (this.state.roles?.coders ?? []).filter(c => this.quotaOf?.(c)).map(c => `${AGENT_NAMES[c]} ${100 - this.fullness(c)}%`).join(', ');
   }
 
   // How many parts run at once: what the owner chose, else one for each coder, 2 or 3.
@@ -781,6 +788,7 @@ export class RoomSession {
 
   setPlan(tasks, message, options = []) {
     this.state.plan = { tasks: tasks.map(t => ({ ...t, status: 'pending', attempts: 0, reassigned: false, commit: null, notes: '' })), options };
+    if (this.state.team) this.state.plan.preview = previewOf(this.state.plan.tasks, { size: this.teamSize, coders: this.state.roles.coders, past: pastTurns(readSessions(this.dataDir)) });
     // A repo session's branch carries only the owner's code; the room's own notes stay with the session.
     if (this.state.repo) return writeFileSync(join(this.dir, 'PLAN.md'), renderPlan(this.state.plan.tasks), 'utf8');
     writeFileSync(join(this.state.projectDir, 'PLAN.md'), renderPlan(this.state.plan.tasks), 'utf8');
@@ -1251,7 +1259,13 @@ export class RoomSession {
     const text = await this.turn(agent, 'read', prompt, state.stage === 'opening' ? 'answering' : 'critiquing', state.stage === 'opening' ? [] : this.others(agent));
     if (text === null) return;
     state.debateTurns += 1;
-    if (state.debateTurns === agents.length) state.stage = 'critique';
+    if (state.stage === 'opening' && !state.pr) state.picks = [...(state.picks ?? []), readPick(text)];
+    if (state.debateTurns === agents.length) {
+      const agreed = state.picks?.length === agents.length && samePick(state.picks);
+      state.agreed = agreed ? state.picks[0] : null;
+      state.stage = agreed ? 'verdict' : 'critique';
+      if (agreed) this.say('room', `All picked the same: ${state.agreed}. No critique round is needed.`);
+    }
     if (state.debateTurns === agents.length * 2) state.stage = 'verdict';
     this.save();
   }
@@ -1259,7 +1273,7 @@ export class RoomSession {
   async verdictStep() {
     const state = this.state;
     const transcript = this.transcript.filter(m => m.from !== 'room');
-    const text = await this.turn(state.judge, 'read', buildPrompt({ stage: 'verdict', agent: state.judge, roles: null, task: state.task, transcript, extra: { ownerNotes: state.ownerNotes } }), 'judging', [...this.agents]);
+    const text = await this.turn(state.judge, 'read', buildPrompt({ stage: 'verdict', agent: state.judge, roles: null, task: state.task, transcript, extra: { agreed: state.agreed, ownerNotes: state.ownerNotes } }), 'judging', [...this.agents]);
     if (text === null) return;
     writeFileSync(join(this.dir, 'answer.md'), `${text}\n`, 'utf8');
     state.answer = text;

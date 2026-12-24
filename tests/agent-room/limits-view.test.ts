@@ -31,7 +31,7 @@ test("a window that has reset since the reading shows no percent, and missing re
   assert.equal(codex.bars.length, 0);
   assert.match(codex.note ?? "", /No reading yet/);
   assert.equal(agy.name, "Antigravity");
-  assert.match(agy.note ?? "", /does not report/);
+  assert.match(agy.note ?? "", /No reading yet/);
 });
 
 test("the summary names the fullest window, for the collapsed home pill", async () => {

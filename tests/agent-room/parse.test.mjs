@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { extractJsonBlock, isReady, validatePlan, validateReassign, validateRoles, validateVerdict } from '../../scripts/agent-room/parse.mjs';
+import { extractJsonBlock, isReady, validatePlan, validateReassign, validateRoles, validateVerdict, readPick, samePick } from '../../scripts/agent-room/parse.mjs';
 
 test('uses the last fenced json block and ignores surrounding prose', () => {
   const text = 'Thoughts...\n```json\n{"a":1}\n```\nOn reflection:\n```json\n{"a":2}\n```\nDone.';
@@ -47,4 +47,16 @@ test('validates review verdicts and reassign decisions', () => {
 test('detects the ready marker', () => {
   assert.equal(isReady('Sounds good. [READY]'), true);
   assert.equal(isReady('Not yet.'), false);
+});
+
+test('picks are compared by their words, not by how they are said', () => {
+  assert.ok(samePick(['SQLite', 'use sqlite.', 'Go with SQLite']));
+  assert.ok(samePick(['Keep the REST API', 'rest api']));
+  assert.ok(!samePick(['SQLite', 'not SQLite']));
+  assert.ok(!samePick(['SQLite', 'SQLite', null]), 'no pick means no agreement');
+  assert.ok(!samePick(['SQLite']), 'one alone agrees with nobody');
+  assert.ok(!samePick(['.', '!']));
+  assert.equal(readPick('x\n```json\n{"pick": " SQLite "}\n```'), 'SQLite');
+  assert.equal(readPick('x\n```json\n{"pick": 3}\n```'), null);
+  assert.equal(readPick('no json'), null);
 });

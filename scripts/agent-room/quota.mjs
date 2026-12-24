@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseJsonLine } from './events.mjs';
@@ -67,8 +68,30 @@ export function latestCodexQuota(home) {
   }
 }
 
+// What `agy usage` prints: a line for each group of models and window, with the percent that is left and when it resets.
+export function parseAgyUsage(text, model = '') {
+  const group = /claude|gpt/i.test(model) ? /^claude/i : /^gemini/i;
+  const quota = { fiveHour: null, weekly: null };
+  for (const line of String(text).split(/\r?\n/)) {
+    const [name, window, left, resets] = line.split('\t').map(cell => cell.trim());
+    const percent = /^(\d+(?:\.\d+)?)%$/.exec(left ?? '');
+    const key = /^five hour/i.test(window ?? '') ? 'fiveHour' : /^weekly/i.test(window ?? '') ? 'weekly' : null;
+    if (!group.test(name) || !percent || !key) continue;
+    const at = Date.parse(resets ?? '');
+    quota[key] = { usedPercent: Math.round(100 - Number(percent[1])), resetsAt: Number.isNaN(at) ? null : new Date(at).toISOString() };
+  }
+  return quota.fiveHour || quota.weekly ? quota : null;
+}
+
+// Costs no AI turn. null when the command fails or says something else.
+export function readAgyQuota({ agents: { agy } }) {
+  return new Promise(resolve => {
+    execFile(agy.command, [...agy.prefixArgs, 'usage'], { timeout: 20_000, windowsHide: true, encoding: 'utf8' }, (error, stdout) => resolve(error ? null : parseAgyUsage(stdout, agy.model)));
+  });
+}
+
 // How full an agent's fullest subscription window is; a window whose reset has passed, or an agent with no reading
-// (Antigravity reports none), counts as empty.
+// counts as empty.
 export function fullness(quota, now = Date.now()) {
   const live = [quota?.fiveHour, quota?.weekly].filter(w => typeof w?.usedPercent === 'number' && !(w.resetsAt && Date.parse(w.resetsAt) <= now));
   return Math.max(0, ...live.map(w => w.usedPercent));

@@ -3,7 +3,6 @@ import { clash, cleanOwns } from './parts.mjs';
 export const AGENT_IDS = ['codex', 'claude', 'agy'];
 
 const fail = error => ({ ok: false, error });
-const isAgent = value => AGENT_IDS.includes(value);
 
 export const isReady = text => /\[READY\]/.test(String(text));
 
@@ -19,6 +18,27 @@ export function extractJsonBlock(text) {
   } catch (error) {
     return fail(`The json block is not valid JSON: ${error.message}`);
   }
+}
+
+// The short answer at the end of a debate's opening, { "pick": "…" }.
+export function readPick(text) {
+  const { value } = extractJsonBlock(text);
+  return typeof value?.pick === 'string' && value.pick.trim() ? value.pick.trim().slice(0, 80) : null;
+}
+
+const pickWords = pick => {
+  let words = String(pick ?? '').toLowerCase().replace(/[^\p{L}\p{N}\s]+/gu, ' ').replace(/\s+/g, ' ').trim();
+  for (let before = null; before !== words;) {
+    before = words;
+    words = words.replace(/^(?:use|choose|keep|go with|the|a) /, '');
+  }
+  return words;
+};
+
+// Whether everybody picked the same. One without a pick agrees with nobody.
+export function samePick(picks) {
+  const [first, ...rest] = picks.map(pickWords);
+  return Boolean(first) && rest.length > 0 && rest.every(pick => pick === first);
 }
 
 // Which enabled role sets each agent wears; unknown agents or sets are dropped, never a reason to re-ask.

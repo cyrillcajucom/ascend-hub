@@ -1,5 +1,5 @@
+import { names } from './attention.mjs';
 import { AGENT_IDS, extractJsonBlock } from './parse.mjs';
-import { AGENT_NAMES } from './prompts.mjs';
 
 // How a task is worked on: by one AI, as a debate that builds nothing, or by a team that builds parts at once.
 export const WAYS = ['one', 'debate', 'team'];
@@ -62,5 +62,3 @@ export function canStart(body, agents) {
   const needed = missing.filter(id => id === orchestrator || id === reviewer || (Array.isArray(coders) && coders.includes(id)));
   return needed.length ? no('ROLE_NOT_READY', `${names(needed)} ${needed.length > 1 ? 'have roles' : 'has a role'} here but ${needed.length > 1 ? 'are' : 'is'} not ready.`) : { ok: true };
 }
-
-export const names = ids => ids.map(id => AGENT_NAMES[id]).join(' and ');

@@ -84,7 +84,7 @@ Everything runs on your own computer and listens on `127.0.0.1` only.
 
 - A **Limits** pill on the home screen names your fullest window, for example `Claude weekly 82%`.
 - Open it for a 5-hour and a weekly bar per agent, each with its reset countdown and the age of the reading. Bars turn amber at 70% and red at 90%.
-- **Refresh limits** re-reads Codex's own session log (free) and runs one tiny Claude turn, at most once a minute. Antigravity's CLI does not report limits.
+- **Refresh limits** re-reads Codex's own session log (free) and runs one tiny Claude turn, at most once a minute. `agy usage` gives Antigravity's (free, at most once in five minutes).
 
 ### The Desk (`/desk`)
 

@@ -35,8 +35,7 @@ export function limitsView(quota: Partial<Record<AgentId, AgentQuota>> | undefin
     const name = AGENT_NAMES[agent];
     const q = quota?.[agent];
     if (!q) {
-      const note = agent === "agy" ? "Antigravity's CLI does not report its limits." : "No reading yet. Refresh to check.";
-      return { agent, name, bars: [], seen: null, stale: false, note };
+      return { agent, name, bars: [], seen: null, stale: false, note: "No reading yet. Refresh to check." };
     }
     const bars = [bar("5-hour", q.fiveHour, nowMs), bar("Weekly", q.weekly, nowMs)].filter((b): b is LimitBar => b !== null);
     const age = q.seenAt ? nowMs - Date.parse(q.seenAt) : NaN;

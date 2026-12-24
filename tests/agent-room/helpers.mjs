@@ -49,7 +49,7 @@ export const part = (title, assignee, owns, extra = {}) => ({ title, assignee, d
 
 // A team of Claude and Codex with a plan by Antigravity, from the owner's approval on. build(call, id, { session, builds }) answers for part id;
 // look(call) gives a second look's verdict, or { reply } for anything else; answer(call) answers another part's question. Without wait it returns while the parts run.
-export async function runTeam(tasks, build, { look = () => ({ verdict: 'ok' }), answer = () => ({ text: 'ok' }), arbiter = () => ({ text: 'could not' }), change, wait = true, ...body } = {}) {
+export async function runTeam(tasks, build, { look = () => ({ verdict: 'ok' }), answer = () => ({ text: 'ok' }), arbiter = () => ({ text: 'could not' }), change, quotaOf, wait = true, ...body } = {}) {
   const { dataDir, buildsRoot } = tempRoom();
   const calls = [];
   const run = { calls, builds: [] };
@@ -71,6 +71,7 @@ export async function runTeam(tasks, build, { look = () => ({ verdict: 'ok' }), 
   const session = RoomSession.create({ dataDir, settings, runTurn },
     { project: 'team-app', task: 't', roles: { orchestrator: 'agy', coders: ['claude', 'codex'], reviewer: null }, team: true, ...body });
   Object.assign(run, { session, settings, runTurn });
+  if (quotaOf) session.quotaOf = quotaOf;
   await session.kick();
   change?.(session);
   run.done = session.gate({ gate: 'plan', decision: 'approve' });

@@ -74,7 +74,7 @@ const REVIEW_PASSES = {
 };
 
 // A plan several coders build at once: what they share comes first, then parts with files of their own, then one that joins them.
-function teamPlanRules(team, coders, size, sets) {
+function teamPlanRules(team, coders, { size, room }, sets) {
   const [one, two = one, three = one] = coders;
   const example = { tasks: [
     { title: 'Connections', assignee: one, owns: ['package.json', 'src/shared/'], description: 'Install what is needed. Write src/shared/planets.js: export const planets, an array of { name: string, size: number, color: "#rrggbb" }, with three real entries. Check: npm test.' },
@@ -84,7 +84,7 @@ function teamPlanRules(team, coders, size, sets) {
   ], options: ['Give the data its own part', 'Leave out the controls'] };
   return [
     `You are the orchestrator of a team. Several coders build this at the same time, each in its own copy of the project, up to ${size} at once. Split the owner's task into parts that never touch each other's files.`,
-    `The coders are:\n${team}\nPlan around what each coder can run, and give the parts to different coders.`,
+    `The coders are:\n${team}\nPlan around what each coder can run, and give the parts to different coders.${room ? ` Room left in their subscriptions: ${room}. Give more to those with more room.` : ''}`,
     '1. Start with one part called Connections, which runs alone. It writes real files with the exact names, sizes, types and data that the other parts import, and it owns every shared file (package.json, lock files, settings) and installs what is needed.',
     '2. Then plan 2 to 6 parts of about the same size. Each has its own folder and its own tests, and waits only for what it really needs ("after").',
     '3. End with one part called Join, which waits for all the others, connects them and owns the files where the app starts, or "." for everything.',
@@ -203,7 +203,7 @@ function stageRules(stage, agent, roles, extra, roleSets = []) {
       return 'Write the roles the discussion agreed on (or your best proposal) as one fenced json block and nothing else:\n```json\n' + JSON.stringify(rolesExample(agents)) + `\n\`\`\`\nUse the agent ids ${agents.join(', ')}. reviewer may be null. options lists 2 to 4 short changes the owner might want instead (each under 160 characters). If the owner asked for changes in the conversation, apply them. Do not edit files.`
         + (sets ? `\nAlso add "wear", saying which agent wears which role set, for example "wear": {"claude": ["${roleSets[0].id}"]}. The role sets are:\n${sets}` : '');
     case 'plan':
-      if (extra.team) return teamPlanRules(team, coders, extra.team.size, sets);
+      if (extra.team) return teamPlanRules(team, coders, extra.team, sets);
       return `You are the orchestrator. Break the owner's task into 1 to 20 small tasks that coders do one at a time, in order.\nThe coders are:\n${team}\nPlan around what each coder can run. Reply with one fenced json block:\n\`\`\`json\n{"tasks": [{"title": "short title", "assignee": "${coders[0] ?? 'claude'}", "description": "what to do and how to check it"}], "options": ["Merge tasks 1 and 2", "Add a test task"]}\n\`\`\`\noptions lists 2 to 4 short changes the owner might want instead (each under 160 characters). If the owner asked for changes in the conversation, apply them.\n${extra.repos?.length ? 'Several repos: give every task "repo" with one id from REPOSITORIES. A task changes only its own repo, so split work that spans repos into one task per repo.\n' : ''}${coders.length > 1 && !extra.repos?.length ? 'For at most one hard task where approaches may differ, add "race": true: every coder then attempts it in parallel and the best attempt is kept. Races cost one attempt per coder, so use them sparingly.\n' : ''}${sets ? `Role sets:\n${sets}\nGive each task that fits a set a "role" with that set's id, and assign it to an agent who wears that set when there is one. Leave "role" out for other tasks.\n` : ''}Do not edit files.`;
     case 'build':
       return [
@@ -283,21 +283,23 @@ function stageRules(stage, agent, roles, extra, roleSets = []) {
         `This is a debate between ${count[agents.length]} AI agents: ${everyone}. Answer the owner's question on your own, without seeing the other agents' answers.`,
         'You may read files in the current folder to ground your answer in the real code. You are read-only: Do not edit files or run commands that change anything.',
         'Give a clear position, your main reasons and the risks. Keep it under 400 words.',
-      ].join('\n');
+        extra.diff ? '' : 'End with your answer in one to five words, as a fenced json block:\n```json\n{"pick": "one to five words"}\n```',
+      ].filter(Boolean).join('\n');
     case 'critique':
       return [
         'This is the critique round of a debate. The opening answers (and any earlier critiques) are in the conversation below.',
         `Critique the other ${agents.length > 2 ? 'two answers' : 'answer'}: what is wrong, missing or risky, and what is better than yours. Then state whether you keep or revise your own position, and why.`,
         'You are read-only: Do not edit files or run commands that change anything. Keep it under 400 words.',
-      ].join('\n');
+      ].filter(Boolean).join('\n');
     case 'verdict':
       return [
+        extra.agreed ? `All picked the same answer on their own (${extra.agreed}), so there was no critique round. Say so, keep it short, and name the risks they saw.` : '',
         'You are the judge of this debate. Read the whole conversation below and write the combined answer for the owner in Markdown, with exactly these sections:',
         '## Where they agree',
         '## Where they disagree',
         '## Recommendation',
         'Be fair to every agent, including yourself, and say who argued what. Reply with the Markdown only. Do not edit files.',
-      ].join('\n');
+      ].filter(Boolean).join('\n');
     default:
       throw new Error(`Unknown stage ${stage}`);
   }
