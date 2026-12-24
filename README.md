@@ -88,7 +88,7 @@ Everything runs on your own computer and listens on `127.0.0.1` only.
 
 ### The Desk (`/desk`)
 
-One chat per part of your life or work, answered by your own Codex, Claude and Gemini subscriptions. You add every path yourself, as a main path or a sub path, and each one keeps its own notes and chat. A path can look at another one without changing it, and a mix reads several at once. See [Using the Desk](#using-the-desk).
+One chat per part of your life or work, answered by your own Codex, Claude and Gemini subscriptions. You add every path yourself, as a main path or a sub path, and each one keeps its own notes and chat. A path can look at another one without changing it, and a mix reads several at once. On top sits the **Executive**, a chat answered by Claude that reads across your paths, with your reminders, open tasks and the day in one column. See [Using the Desk](#using-the-desk).
 
 ### Agent Room (`/room`)
 
@@ -251,7 +251,7 @@ Then double-click **Ascend Hub** on the desktop. Closing the launcher window hid
 
 ## Using the Desk
 
-Open **Desk** on the home page or in the Agent Room. It starts empty.
+Open **Desk** on the home page or in the Agent Room. It starts with the Executive and no paths.
 
 1. **New path**: give it a name and choose *as a main path* or *under* another one.
 2. **Chat**: each path knows only its own chat and notes. When you tell it something worth keeping, it saves a note and shows it under the answer, where you can undo it. Everything else it suggests, such as a new path, waits for your click.
@@ -263,9 +263,35 @@ Open **Desk** on the home page or in the Agent Room. It starts empty.
 
 **Which AI answers.** Leave the choice on *Auto*: a short, simple question goes to a small model, and a long one, or one that needs other paths or a project folder, to a stronger one. *Quick*, *Normal* and *Hard* choose the strength for one message. If an AI is at its limit, signed out or does not answer, the next allowed one takes over, and the line under the answer says so. Simple questions go to Codex first, then Claude, then Gemini: Gemini starts every MCP server of your Antigravity setup for each answer, so it can take half a minute or more. The `models` setting changes who is asked first. Claude answers without your own plugins, and it can only open files in a path that has a project folder.
 
-**Where it is kept.** Plain files in the brain folder (`D:\ascend-brain` by default), one folder per path: `path.json`, `notes.md` and `chat.jsonl`. Hub makes the folder when you add the first path, and saves each change to a local git history there. It never uploads that folder. Archived paths can be restored. A deleted path is gone from the Desk, but older versions stay in that local history. If Hub cannot save its last version there first, it deletes nothing and says why.
+**Where it is kept.** Plain files in the brain folder (`D:\ascend-brain` by default), one folder per path: `path.json`, `notes.md`, `chat.jsonl`, `tasks.json` and the tracker's entries, plus `reminders.json` and an `executive` folder. Hub makes them when you first save something, and saves each change to a local git history there. It never uploads that folder. Archived paths can be restored. A deleted path is gone from the Desk, but older versions stay in that local history. If Hub cannot save its last version there first, it deletes nothing and says why.
 
-The Desk has no reminders yet, and it says so when you ask for one.
+### The Executive
+
+The first row on the Desk. Only Claude answers there, so it needs Claude's command-line tool, installed and signed in. Without it, the Today column, reminders, briefs and the short entries below still work.
+
+- **It reads** the names, notes, open tasks and reminders of every path that allows Claude. Of a path that refuses Claude it knows only the name and when a reminder is due.
+- **It can do** small things at once, each with **Undo**: add or finish a task, set a reminder, log an entry, hand a message to a path, or ask Codex or Gemini and show you the answer. A handed message or a question that could carry something from a path its reader may not see waits for your click.
+- **It asks first** before it starts a debate or a build in the Agent Room, or makes a new path. Those wait as a card until you click.
+- **Today** (right column): what is due, what comes next, open tasks, what the Agent Room is doing, how much of each plan is used, and the brief times.
+
+### Tasks, reminders and trackers
+
+These short entries work in any path and in the Executive. Plain rules read them, so they cost no AI. In the Executive, end with the path's name (`task write the report in Tasks`), or pick one of the paths it offers.
+
+| Type | What happens |
+| --- | --- |
+| `task write the weekly report` | Adds an open task. `bug ...` does the same in a path with a project folder. |
+| `done report` | Finishes the open task that matches. With several matches it asks which one. |
+| `remind me tomorrow at 9 to call the printer` | Sets a reminder. `in 20 minutes`, `friday 4pm`, `every weekday at 8` and similar forms work too. |
+| `weight 71.5`, `water 500 ml`, `ate rice 200 kcal` | Logs an entry in a path with that tracker. *Tracker* in the right column shows the wording for each kind. |
+| `correct 450` | Changes the calories of the last meal. |
+
+Anything else goes to the AI, which can do the same things. The line under the answer always shows the date it understood.
+
+- **When a reminder is due** it shows on the Desk and in the launcher's tray with a Windows notification, on your phone when `notify` is set, and Ascend Vision says it aloud when it runs. It stays there until you press **Done**. If the PC was off, it comes once, marked late.
+- **Briefs** are off until you set a time under *Briefs*. Hub writes the list itself from your reminders and tasks, and Claude adds one line on what comes first. A brief that is more than four hours late is skipped.
+- **Trackers** are chosen per path: *Gym*, *Weight* or *Calories*. *Calories* is Ascend Vision's own food diary, so both show the same. A meal typed without its calories goes to an AI, and its number is marked as an estimate.
+- The Agent Room has to run for reminders and briefs. It stays up by itself while a reminder is open or a brief time is set, but it cannot wake a PC that is off.
 
 ## Using the Agent Room
 
@@ -373,9 +399,10 @@ Optional overrides of the defaults in `scripts/agent-room/agents.mjs`:
 | `brainRoot` | `D:\ascend-brain` | Where the Desk keeps its paths, notes and chats. Also set by `ASCEND_BRAIN_ROOT`. |
 | `models` | see `scripts/agent-room/models.mjs` | The models the Desk uses, per level. The AIs you name are asked first, in your order: `{ "quick": { "agy": { "model": "gemini-4-hydrogen-low" } } }` asks Gemini first for simple questions. |
 | `debateFolders` | the three Ascend repos | Folders that debates may read and repo sessions may branch from. A path on the Desk can use the same folders. |
+| `visionData` | `D:\ascend-vision\ascend-vision\data` | Ascend Vision's data folder, for the food diary and Vision's own reminders. Also set by `ASCEND_VISION_DATA`. |
 | `checks` | per repo | Suggested check command for each repo. |
 | `timeouts` | chat 3 min, build 15 min, debate 10 min, check 15 min | Time limit per agent turn or check run, in milliseconds, from 1,000 to 14,400,000 (4 hours). A value outside that range keeps its default and the room logs a warning. |
-| `notify` | off | Phone pushes through [ntfy](https://ntfy.sh): `{ "ntfy": "https://ntfy.sh/<private-topic>" }`, or a self-hosted server's topic URL. The room posts once each time a gate opens or a session pauses. The project name and gate summary go to that server, so pick a long, random topic. Add `"answer": true` to answer gates from the phone (below); the room then polls a second topic, `"reply"`, by default the push topic with `-reply` added. |
+| `notify` | off | Phone pushes through [ntfy](https://ntfy.sh): `{ "ntfy": "https://ntfy.sh/<private-topic>" }`, or a self-hosted server's topic URL. The room posts once each time a gate opens or a session pauses. It also posts each reminder from the Desk when it is due. The project name, the gate summary and the reminder's text go to that server, so pick a long, random topic. Add `"answer": true` to answer gates from the phone (below); the room then polls a second topic, `"reply"`, by default the push topic with `-reply` added. |
 | `limits` | 120 minutes, 80 turns, 3 rounds | Limits for sessions started without their own (the start form always sends its values). |
 | `agents` | global npm installs | Command for each CLI, if yours live elsewhere. |
 | `connectors` | none | MCP servers a build session may give its agents, by id: `{ "github": { "name": "GitHub", "description": "Issues and PRs", "command": "npx.cmd", "args": ["-y", "@modelcontextprotocol/server-github"], "env": ["GITHUB_PERSONAL_ACCESS_TOKEN"] } }`. Ids are lowercase letters, digits, `-` and `_`. `env` names the variables the server needs; their values come from the room's environment or Hub's `.env.local`, never from this file. Local (stdio) servers only. Restart the room after a change. |
@@ -455,6 +482,9 @@ desktop/tests/Test-SessionReplacement.ps1
 - Browser code never receives the Shelf read credential, producer credentials or the room token.
 - Repo sessions work in separate git worktrees. The room never edits your checkout, and a merge is fast-forward only.
 - The Desk sends your message, the path's notes and recent chat, and those of the paths it may read, to the company of the AI that answers: OpenAI, Anthropic or Google. The AIs answer read-only, but their tools can technically read other files on this PC, so *AIs allowed* decides what Hub hands over and is not a wall around your disk. Do not put anything there that the company it belongs to would not allow.
+- The Executive sends Anthropic your message and the names, notes, open tasks and reminders of every path that allows Claude. Untick Claude in a path to keep its content out of the Executive.
+- Google may use Antigravity chats to improve its products unless you turn telemetry off in Antigravity's settings. Untick Gemini in paths where that is not acceptable.
+- With `notify` set, the text of a due reminder goes to the ntfy server.
 - Agent turns run with each CLI's own permission mode: read-only for discussion, planning, review and debates, edit mode only for coding in the session folder. Git hooks and signing are disabled for the room's own git calls.
 - The room watches every shell command an agent reports and kills the turn on pushes, hard resets, `git clean -f`, branch deletes, `npm publish` and recursive deletes of the session folder, its `.git` or anything outside it. It sees a command when the CLI reports it, so a very fast command may already have run; the per-task commits and fast-forward-only merges remain the real safety net.
 - Status reporters send lifecycle metadata only, never prompts, responses, transcripts, code, terminal output or raw errors.

@@ -9,7 +9,7 @@ test('the Desk opens from the shelf and from the Agent Room, and leads back to b
 });
 
 test('the Desk starts empty: no path name is built in', () => {
-  const page = ['page.tsx', 'path-tree.tsx', 'path-chat.tsx', 'desk-view.ts'].map(f => readFileSync(`app/desk/${f}`, 'utf8')).join('\n');
-  assert.match(page, /No paths yet\. Add your first one\./);
+  const page = ['page.tsx', 'path-tree.tsx', 'path-chat.tsx', 'path-lists.tsx', 'today.tsx', 'desk-view.ts'].map(f => readFileSync(`app/desk/${f}`, 'utf8')).join('\n');
+  assert.match(page, /Add your first path on the left\./);
   assert.doesNotMatch(page, /placeholder="(?!Name|Message)/);
 });
