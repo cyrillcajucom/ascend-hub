@@ -38,11 +38,10 @@ test('two turns of the same AI at once keep their own answer, usage and errors',
   assert.notEqual(out(calls[0]), out(calls[1]));
   assert.equal(calls.length, 2, 'a limit is not tried again at once');
   assert.deepEqual(first.conversation, { agent: 'codex', id: 'thread-1' });
-  assert.equal(first.limitedUntil, undefined);
-  assert.ok(Date.parse(second.limitedUntil) > Date.now());
+  assert.ok(Date.parse(session.state.resting.codex) > Date.now());
   assert.equal(session.state.usage.codex.turns, 1, 'the limited turn is not counted');
   assert.equal(session.state.usage.codex.tokens, 100);
-  assert.equal(session.state.pause, null, 'a part waits by itself');
+  assert.equal(session.state.pause, null, 'the other parts go on');
   const said = session.transcript.find(m => m.from === 'codex');
   assert.deepEqual([said.task, said.usage.tokens], [1, 100]);
   assert.deepEqual(readdirSync(session.dir).filter(f => f.startsWith('last-')), []);

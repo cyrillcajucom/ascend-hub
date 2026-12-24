@@ -1,3 +1,5 @@
+import { clash, cleanOwns } from './parts.mjs';
+
 export const AGENT_IDS = ['codex', 'claude', 'agy'];
 
 const fail = error => ({ ok: false, error });
@@ -44,8 +46,9 @@ export function validateRoles(v, setIds = []) {
   return { ok: true, value };
 }
 
+// team: every task names the files it owns, and tasks that can run together never share one.
 // repoIds: the session's repositories when it has more than one; each task then names its repo (default: the first).
-export function validatePlan(v, coders, setIds = [], repoIds = []) {
+export function validatePlan(v, coders, setIds = [], repoIds = [], { team = false } = {}) {
   if (!v || !Array.isArray(v.tasks) || v.tasks.length < 1 || v.tasks.length > 20) return fail('tasks must be a list of 1 to 20 tasks.');
   const tasks = [];
   for (const [index, task] of v.tasks.entries()) {
@@ -62,15 +65,22 @@ export function validatePlan(v, coders, setIds = [], repoIds = []) {
       if (!repoIds.includes(task.repo)) return fail(`Task ${n} repo must be one of: ${repoIds.join(', ')}.`);
       if (task.repo !== repoIds[0]) clean.repo = task.repo;
     }
-    // A race needs rivals: every coder attempts the task and the best attempt is kept. Several repos never race.
-    if (task.race === true && coders.length > 1 && repoIds.length < 2) clean.race = true;
+    // A race needs rivals: every coder attempts the task and the best attempt is kept. Several repos and teams never race.
+    if (task.race === true && !team && coders.length > 1 && repoIds.length < 2) clean.race = true;
     // Only earlier tasks, so the order is always valid and there can be no cycle.
     if (task.after !== undefined && task.after !== null) {
       if (!Array.isArray(task.after) || !task.after.every(d => Number.isInteger(d) && d >= 1 && d < n)) return fail(`Task ${n} after may only list earlier task numbers.`);
       if (task.after.length) clean.after = [...new Set(task.after)].sort((a, b) => a - b);
     }
+    if (team) {
+      const owns = cleanOwns(task.owns);
+      if (!owns.ok) return fail(`Task ${n} ${owns.error}`);
+      clean.owns = owns.value;
+    }
     tasks.push(clean);
   }
+  const overlap = team ? clash(tasks) : null;
+  if (overlap) return fail(overlap);
   return { ok: true, value: { tasks, options: cleanOptions(v.options) } };
 }
 

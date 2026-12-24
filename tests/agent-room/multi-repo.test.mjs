@@ -67,7 +67,7 @@ test('each task edits, commits and checks in its own repo\'s worktree, and read 
   const { api, web, calls, opts } = setup(respondWith({ race: true }));
   const session = RoomSession.create(opts, { project: 'both', task: 't', roles: ROLES, repo: api, extraRepos: [web], parallel: true });
   const { projectDir, extraRepos } = session.state;
-  assert.equal(session.state.parallel, false, 'several repos run one task at a time');
+  assert.equal(session.state.team, null, 'several repos run one task at a time');
   assert.equal(extraRepos[0].id, 'web');
   assert.match(extraRepos[0].branch, /^room\/both-[0-9a-f]{6}$/);
   assert.equal(git(extraRepos[0].worktree, 'rev-parse', '--abbrev-ref', 'HEAD').stdout.trim(), extraRepos[0].branch);

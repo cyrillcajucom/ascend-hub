@@ -1,0 +1,315 @@
+// A team at work: every part runs in its own copy of the project, is checked there, and is merged the moment it is ready, so the
+// next part can start. Only this loop merges, one part at a time, so the project folder only ever holds checked work.
+import { existsSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { copyAttachments } from './attachments.mjs';
+import { outside } from './parts.mjs';
+import { changedFiles, commitAll, conflictMarkers, createWorktree, finishWorktree, headCommit, linkDependencies, refreshCopy, resetTo, restoreFiles, rollback, sameTree, squashMerge, takeDependencies } from './project.mjs';
+import { AGENT_NAMES } from './prompts.mjs';
+import { NEAR_FULL } from './quota.mjs';
+import { installSkills } from './skills.mjs';
+
+const TRIES = 2; // failed tries before another AI takes a part over, and before the owner is asked
+const HELD = {}; // a round that ended without a result: paused, stopped, at a limit or waiting for the owner
+
+const unfinished = task => task.status !== 'done' && task.status !== 'skipped';
+const restsUntil = (session, agent) => Date.parse(session.state.resting?.[agent] ?? 0);
+const resting = (session, agent) => restsUntil(session, agent) > Date.now();
+const messageOf = task => `task-${task.id}: ${task.title}`;
+
+// The coders that can take work now, the one with the most room left first.
+const withRoom = (session, coders) => coders.filter(c => !resting(session, c) && session.fullness(c) < NEAR_FULL).sort((a, b) => session.fullness(a) - session.fullness(b));
+
+// Who does this part now: its own AI, or another one with room when that one is at its limit. null: wait for a place or a limit.
+function takerOf(session, task, free) {
+  const own = task.assignee;
+  const able = withRoom(session, session.state.roles.coders);
+  if (able.includes(own)) return free(own) ? own : null;
+  if (able.length) return able.find(free) ?? null;
+  return !resting(session, own) && free(own) ? own : null;
+}
+
+// The parts that can start now: what they wait for is merged, and there is a place for them and for their AI.
+export function startable(session, busy) {
+  const { plan, roles } = session.state;
+  const size = session.teamSize;
+  const each = Math.ceil(size / roles.coders.length);
+  const chosen = [];
+  const free = agent => plan.tasks.filter(t => t.assignee === agent && (busy.has(t.id) || chosen.includes(t))).length < each;
+  for (const task of plan.tasks) {
+    if (busy.size + chosen.length >= size) break;
+    if (busy.has(task.id) || !unfinished(task) || task.status === 'waiting' || !(task.after ?? []).every(id => !unfinished(plan.tasks[id - 1]))) continue;
+    const agent = task.status === 'built' ? task.assignee : takerOf(session, task, free);
+    if (!agent) continue;
+    if (agent !== task.assignee) {
+      session.say('room', `Task ${task.id} moved from ${AGENT_NAMES[task.assignee]}, which is at its limit, to ${AGENT_NAMES[agent]}.`, { task: task.id });
+      task.assignee = agent;
+    }
+    chosen.push(task);
+  }
+  return chosen;
+}
+
+export async function runPool(session) {
+  const { state } = session;
+  const running = new Map();
+  for (;;) {
+    if (session.canRun()) {
+      const held = state.plan.tasks.find(t => t.held);
+      if (held) session.pauseWith(held.held.reason, { ...held.held, task: held.id });
+      else for (const task of startable(session, new Set(running.keys()))) running.set(task.id, work(session, task).catch(error => ({ error })).then(end => ({ task, end })));
+    }
+    if (!running.size) break;
+    const resumes = state.plan.tasks.map(t => restsUntil(session, t.assignee) - Date.now()).filter(ms => ms > 0);
+    const ended = await Promise.race([...running.values(), session.woken(Math.min(...resumes))]);
+    if (!ended) continue;
+    const { task, end } = ended;
+    running.delete(task.id);
+    if (task.status === 'running') task.status = 'pending';
+    try {
+      if (end.error) throw end.error;
+      if (end.fail) await failed(session, task, end.fail);
+      else if (end.ok && session.canRun()) await land(session, task);
+    } catch (error) {
+      // Never thrown on: the other parts are still at work.
+      if (session.canRun()) session.pauseWith(`Room error in task ${task.id}: ${error.message}`, { task: task.id });
+    }
+    session.save();
+  }
+  if (session.canRun() && state.plan.tasks.some(unfinished)) waitForRoom(session);
+}
+
+// Nothing runs and nothing can start: every AI that could work is at its limit.
+function waitForRoom(session) {
+  const [first] = session.state.roles.coders.filter(c => resting(session, c)).sort((a, b) => restsUntil(session, a) - restsUntil(session, b));
+  if (first) session.waitForLimit(first, session.state.resting[first]);
+  else session.pauseWith('No part can start. Go back to the plan, or stop.', { kind: 'nothing-ready' });
+}
+
+// The part's own copy of the project, on its own branch; the one it already has is used again, with everything in it.
+function openCopy(session, task) {
+  const { state } = session;
+  const { projectDir } = state;
+  if (task.copy && existsSync(task.copy.dir)) return task.copy;
+  const dir = join(session.settings.buildsRoot, 'worktrees', `${basename(projectDir)}-t${task.id}`);
+  const branch = `room/par-${state.id.slice(-6)}-t${task.id}`;
+  try { finishWorktree(projectDir, dir, branch, null, 'reject'); } catch { /* nothing left over */ }
+  const { base } = createWorktree(projectDir, dir, branch);
+  task.copy = { dir, branch, base };
+  session.save();
+  linkDependencies(projectDir, dir);
+  installSkills(session.dataDir, state.roleSets ?? [], dir);
+  copyAttachments(projectDir, dir);
+  return task.copy;
+}
+
+async function dropCopy(session, task) {
+  const { dir, branch } = task.copy;
+  delete task.copy;
+  delete task.checked;
+  delete task.conversation;
+  for (let tries = 1; ; tries++) {
+    try {
+      return finishWorktree(session.state.projectDir, dir, branch, null, 'reject');
+    } catch (error) {
+      // Windows keeps a folder for a moment after the program that worked in it is gone.
+      if (tries === 5) return session.say('room', `Could not remove the copy of task ${task.id} (${dir}): ${error.message}`, { task: task.id });
+      await new Promise(resolve => setTimeout(resolve, 300));
+    }
+  }
+}
+
+// Ends every part that is still at work and removes all copies. For Stop and for going back.
+export async function dropParts(session) {
+  session.dropping = true;
+  for (const controller of session.controllers) controller.abort();
+  try {
+    await session.loop;
+    for (const task of session.state.plan?.tasks ?? []) {
+      if (task.copy) await dropCopy(session, task);
+      if (unfinished(task)) task.status = 'pending';
+      delete task.held;
+    }
+  } finally {
+    session.dropping = false;
+  }
+}
+
+// Kept on the part, so that two parts that need the owner at once are asked about one after the other.
+function hold(task, kind, reason, extra = {}) {
+  task.status = 'pending';
+  task.held = { kind, reason, ...extra };
+  return HELD;
+}
+
+// One round of a part in its copy: its AI works, then the checks. A part that was already built goes on after that.
+async function work(session, task) {
+  const { state } = session;
+  const copy = openCopy(session, task);
+  if (task.status !== 'built') {
+    const ended = await build(session, task, copy);
+    if (ended) return ended;
+  }
+  if (!session.canRun()) return HELD;
+  const head = headCommit(copy.dir);
+  if (state.check && task.checked !== head) {
+    const result = await session.runChecks(copy.dir, `task ${task.id} in its own copy`);
+    if (result === null || session.dropping) return HELD;
+    rollback(copy.dir); // what the checks left behind is nobody's work
+    task.check = result;
+    if (!result.ok) return { fail: `the checks failed (${state.check}):\n${result.output.slice(-3000)}` };
+    task.checked = head;
+    session.say('room', `Task ${task.id}: checks passed in its own copy (${Math.round(result.ms / 1000)}s).`, { task: task.id });
+    session.save();
+  }
+  return session.canRun() ? { ok: true } : HELD;
+}
+
+async function build(session, task, copy) {
+  const { state } = session;
+  if ((task.rounds ?? 0) >= (state.limits?.rounds ?? Infinity) + (task.extraRounds ?? 0) && !(await session.keepGoing(task))) {
+    return hold(task, 'rounds', `Task ${task.id} reached ${task.rounds} rounds. Retry allows one more.`);
+  }
+  if (task.refresh) {
+    copy.base = refreshCopy(copy.dir, copy.base, headCommit(state.projectDir));
+    delete task.refresh;
+  }
+  const agent = task.assignee;
+  task.rounds = (task.rounds ?? 0) + 1;
+  task.status = 'running';
+  session.say('room', `Task ${task.id}: ${task.title} → ${AGENT_NAMES[agent]}`, { kind: 'assign', by: state.roles.orchestrator, to: [agent], task: task.id });
+  session.save();
+  const extra = { task, unfinished: changedFiles(copy.dir, copy.base).length > 0 };
+  const resume = task.conversation?.agent === agent ? { id: task.conversation.id, prompt: session.prompt('build', agent, { ...extra, goOn: true }) } : null;
+  const text = await session.turn(agent, 'edit', session.prompt('build', agent, extra), 'editing', [state.roles.reviewer ?? state.roles.orchestrator],
+    { cwd: copy.dir, side: true, task, resume });
+  const { blocked } = task;
+  delete task.blocked;
+  if (text === null) {
+    if (session.canRun() && !resting(session, agent)) return { fail: blocked ?? 'the turn failed' };
+    task.rounds -= 1;
+    return HELD;
+  }
+  const strays = task.owns ? outside(changedFiles(copy.dir, copy.base), task.owns) : [];
+  if (strays.length && !task.strays) {
+    sendBack(session, task, strays);
+    return HELD;
+  }
+  commitAll(copy.dir, messageOf(task));
+  if (strays.length) {
+    return hold(task, 'strays', `${AGENT_NAMES[agent]} changed files outside task ${task.id} (${task.title}) again: ${listed(strays)}.`, { files: strays });
+  }
+  if (!changedFiles(copy.dir, copy.base).length) return { fail: 'no changes were made' };
+  task.status = 'built';
+  session.save();
+  return null;
+}
+
+const listed = files => (files.length > 20 ? `${files.slice(0, 20).join(', ')} and ${files.length - 20} more` : files.join(', '));
+
+// Takes work outside the part out again; its AI gets the list and another round.
+function sendBack(session, task, files) {
+  restoreFiles(task.copy.dir, task.copy.base, files);
+  commitAll(task.copy.dir, messageOf(task));
+  task.strays = 1;
+  task.status = 'pending';
+  task.notes = `You changed files that are not part of your task: ${listed(files)}. The room put them back to how they were. Do your part without them; if another part must change something for you, say what you need.`;
+  session.say('room', `Task ${task.id}: ${AGENT_NAMES[task.assignee]} changed files outside its part (${listed(files)}). They were put back, and the work goes back once.`, { task: task.id });
+}
+
+// A failed try. After two, another coder takes the part with the notes and the unfinished work; after two more, the owner is asked.
+async function failed(session, task, reason) {
+  task.status = 'pending';
+  session.noteFailure(task, reason);
+  if (task.attempts < TRIES) return;
+  const others = session.state.roles.coders.filter(c => c !== task.assignee);
+  const next = task.tried ? null : withRoom(session, others)[0] ?? others[0];
+  if (next) return handOver(session, task, next, `after ${TRIES} failed tries`);
+  if (session.canRun() && await session.keepGoing(task)) {
+    task.attempts = TRIES - 1;
+    return;
+  }
+  hold(task, 'stuck', `Task ${task.id} (${task.title}) is stuck: ${[...(task.tried ?? []).map(t => t.agent), task.assignee].map(a => AGENT_NAMES[a]).join(' and ')} failed ${TRIES} tries each. Retry gives ${AGENT_NAMES[task.assignee]} two more, or choose another AI.`);
+}
+
+export function handOver(session, task, agent, why) {
+  session.say('room', `Task ${task.id} goes from ${AGENT_NAMES[task.assignee]} to ${AGENT_NAMES[agent]} ${why}, with the notes and the unfinished work.`, { kind: 'assign', by: session.state.roles.orchestrator, to: [agent], task: task.id });
+  task.tried = [...(task.tried ?? []), { agent: task.assignee, failures: task.failures ?? [] }];
+  Object.assign(task, { assignee: agent, attempts: 0, rounds: 0, notes: '', failures: [] });
+  delete task.conversation;
+  delete task.strays;
+}
+
+// The owner's answer to a pause about one part.
+export function settle(session, task, action, { kind, files }) {
+  delete task.held;
+  if (action === 'allow') {
+    task.owns = [...task.owns, ...files];
+    task.status = 'built';
+    session.say('room', `Owner allowed ${listed(files)} in task ${task.id}.`, { task: task.id });
+  } else if (kind === 'strays') sendBack(session, task, files);
+  else if (kind === 'stuck') Object.assign(task, { attempts: 0, rounds: 0 });
+}
+
+// Merges one part as a single commit and checks the result, unless it is exactly what was checked in the copy. Any failure undoes this merge only.
+async function land(session, task) {
+  const { state } = session;
+  const { projectDir } = state;
+  const { dir, branch } = task.copy;
+  rollback(projectDir);
+  const before = headCommit(projectDir);
+  const undo = () => {
+    resetTo(projectDir, before);
+    task.commit = null;
+    task.passed = [];
+  };
+  const refuse = reason => {
+    undo();
+    task.refresh = true;
+    return failed(session, task, reason);
+  };
+  const merged = squashMerge(projectDir, branch, messageOf(task), { keepConflict: true });
+  if (merged.conflict) {
+    const solved = await arbitrate(session, task, merged.conflict, before);
+    if (!solved) return undo();
+    if (!solved.commit) return refuse(`its changes conflict with work merged before it (${merged.conflict.join(', ')}) and ${solved.why}. Redo it on top of the current code.`);
+    merged.commit = solved.commit;
+  }
+  if (!merged.commit) return refuse('nothing was left to merge');
+  task.commit = merged.commit;
+  session.say('room', `Merged task ${task.id} as ${task.commit} "${messageOf(task)}".`, { task: task.id });
+  takeDependencies(dir, projectDir);
+  if (state.check && !sameTree(projectDir, 'HEAD', branch)) {
+    const result = await session.runChecks(projectDir, `task ${task.id} after merging`);
+    if (result === null || session.dropping) return undo();
+    task.check = result;
+    if (!result.ok) return refuse(`the checks failed after merging (${state.check}):\n${result.output.slice(-3000)}`);
+    session.say('room', `Checks passed after merging task ${task.id} (${Math.round(result.ms / 1000)}s).`, { task: task.id });
+  }
+  if (!(await session.measure(task))) return undo();
+  const review = await session.runReviews(task);
+  if (!review) return undo();
+  if (!review.ok) return refuse(review.notes);
+  state.landed = (state.landed ?? 0) + 1;
+  Object.assign(task, { status: 'done', before, landed: state.landed });
+  session.save();
+  await dropCopy(session, task);
+}
+
+// One turn for the part's own AI when its merge conflicts: it solves the markers in place, and the checks and reviews that follow
+// judge the result. { commit }, { why } when it did not solve it, or null when the session paused or stopped.
+async function arbitrate(session, task, files, before) {
+  const { projectDir, roles } = session.state;
+  const agent = task.assignee;
+  session.say('room', `Task ${task.id} conflicts with work merged before it (${files.join(', ')}). ${AGENT_NAMES[agent]} gets one turn to resolve it.`,
+    { kind: 'assign', by: roles.orchestrator, to: [agent], task: task.id });
+  const text = await session.turn(agent, 'edit', session.prompt('arbiter', agent, { task, files }), 'resolving a conflict', [], { task });
+  if (text === null) return null;
+  const left = conflictMarkers(projectDir, files);
+  if (left.length) return { why: `the arbiter left conflict markers in ${left.join(', ')}` };
+  // Codex and Antigravity may commit themselves; that commit is the resolution.
+  const commit = commitAll(projectDir, messageOf(task)) ?? (headCommit(projectDir) !== before ? headCommit(projectDir) : null);
+  if (!commit) return { why: 'the arbiter left nothing to commit' };
+  session.say('room', `${AGENT_NAMES[agent]} resolved the conflict in ${files.join(', ')}.`, { task: task.id });
+  return { commit };
+}

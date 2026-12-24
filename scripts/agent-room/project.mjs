@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { killTree } from './agents.mjs';
@@ -10,8 +10,8 @@ import { roomError } from './paths.mjs';
 const IDENTITY = ['-c', 'user.name=Ascend Agent Room', '-c', 'user.email=agent-room@localhost', '-c', 'core.autocrlf=false',
   '-c', `core.hooksPath=${join(tmpdir(), 'ascend-room-no-hooks')}`, '-c', 'commit.gpgsign=false', '-c', 'core.fsmonitor=false'];
 
-function git(dir, args) {
-  const result = spawnSync('git', [...IDENTITY, ...args], { cwd: dir, encoding: 'utf8', windowsHide: true, maxBuffer: 20 * 1024 * 1024, timeout: 60_000 });
+function git(dir, args, input) {
+  const result = spawnSync('git', [...IDENTITY, ...args], { cwd: dir, input, encoding: 'utf8', windowsHide: true, maxBuffer: 20 * 1024 * 1024, timeout: 60_000 });
   if (result.error) throw roomError(result.error.code === 'ETIMEDOUT' ? 'GIT_TIMEOUT' : 'GIT_UNAVAILABLE', result.error.message);
   if (result.status !== 0) throw roomError('GIT_FAILED', `git ${args[0]}: ${result.stderr.trim()}`);
   return result.stdout;
@@ -57,6 +57,33 @@ export function resetTo(dir, commit) {
 export function rollback(dir) {
   git(dir, ['reset', '-q', '--hard', 'HEAD']);
   git(dir, ['clean', '-fdq']);
+}
+
+// Every file that differs from base, committed or not. A moved file is listed at both places.
+export function changedFiles(dir, base) {
+  const read = args => git(dir, ['--no-optional-locks', ...args]).split('\0').filter(Boolean);
+  return [...new Set([...read(['diff', '--name-only', '--no-renames', '-z', base, '--']), ...read(['ls-files', '--others', '--exclude-standard', '-z'])])];
+}
+
+export function sameTree(dir, a, b) {
+  return git(dir, ['rev-parse', `${a}^{tree}`]) === git(dir, ['rev-parse', `${b}^{tree}`]);
+}
+
+// Moves a copy's own commits on top of newer code and returns its new base. Work that does not fit there is dropped, to be done again.
+export function refreshCopy(dir, base, onto) {
+  try {
+    git(dir, ['rebase', '-q', '--onto', onto, base]);
+  } catch {
+    try { git(dir, ['rebase', '--abort']); } catch { /* it never began */ }
+    resetTo(dir, onto);
+  }
+  return onto;
+}
+
+// Puts these files back to how base has them; one that base does not have is removed. The names go in through stdin, so a long list fits.
+export function restoreFiles(dir, base, files) {
+  git(dir, ['add', '-A']);
+  git(dir, ['--literal-pathspecs', 'restore', `--source=${base}`, '--staged', '--worktree', '--pathspec-from-file=-', '--pathspec-file-nul'], files.join('\0'));
 }
 
 // Takes a race winner's commits; the session worktree is clean and the attempt branched from its HEAD.
@@ -113,6 +140,20 @@ export function linkDependencies(repo, dir) {
     if (!existsSync(target) || existsSync(link)) continue;
     mkdirSync(join(dir, sub), { recursive: true });
     symlinkSync(target, link, 'junction');
+  }
+}
+
+// Packages an agent installed in its copy move to the project folder with its work; git does not carry them. A link in either place
+// is only a pointer to someone else's packages: it is never followed.
+export function takeDependencies(from, to) {
+  for (const sub of ['', ...readdirSync(from, { withFileTypes: true }).filter(e => e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules').map(e => e.name)]) {
+    const [source, target] = [from, to].map(dir => join(dir, sub, 'node_modules'));
+    if (!lstatSync(source, { throwIfNoEntry: false })?.isDirectory()) continue;
+    const old = lstatSync(target, { throwIfNoEntry: false });
+    if (old?.isSymbolicLink()) unlinkSync(target);
+    else if (old) rmSync(target, { recursive: true, force: true });
+    mkdirSync(dirname(target), { recursive: true });
+    try { renameSync(source, target); } catch { cpSync(source, target, { recursive: true }); }
   }
 }
 
@@ -358,5 +399,6 @@ export function finishWorktree(repo, dir, branch, baseBranch, decision) {
 }
 
 export function renderPlan(tasks) {
-  return ['# Plan', '', ...tasks.map(t => `${t.id}. **${t.title}** (${t.assignee})\n   ${t.description.replace(/\n/g, '\n   ')}`), ''].join('\n');
+  const team = t => (t.owns ? `\n   Owns: ${t.owns.join(', ')}${t.after ? `. Waits for: ${t.after.join(', ')}` : ''}` : '');
+  return ['# Plan', '', ...tasks.map(t => `${t.id}. **${t.title}** (${t.assignee})\n   ${t.description.replace(/\n/g, '\n   ')}${team(t)}`), ''].join('\n');
 }

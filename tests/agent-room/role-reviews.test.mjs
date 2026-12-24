@@ -15,7 +15,7 @@ function addSkill(dataDir, id) {
 const passOf = prompt => (/security reviewer/.test(prompt) ? 'security' : /design reviewer/.test(prompt) ? 'design' : 'code');
 
 // Runs one session to the result gate; verdicts(pass, n) picks each review's verdict (n counts that pass's turns).
-async function run({ sets, skills = [], roles, tasks, verdicts = () => 'ok', parallel = false }) {
+async function run({ sets, skills = [], roles, tasks, verdicts = () => 'ok', team = false }) {
   const { dataDir, buildsRoot } = tempRoom();
   for (const id of skills) addSkill(dataDir, id);
   writeRoleSets(dataDir, { sets: Object.fromEntries(sets.map(id => [id, { on: true }])) });
@@ -24,7 +24,7 @@ async function run({ sets, skills = [], roles, tasks, verdicts = () => 'ok', par
   let file = 0;
   const respond = ({ stage, prompt }) => {
     if (stage === 'plan') return { text: json({ tasks }) };
-    if (stage === 'build') return { text: 'ok', files: { [`f${file++}.txt`]: 'x' } };
+    if (stage === 'build') return { text: 'ok', files: { [`${/Do ONLY task 2/.test(prompt) ? 'b' : 'a'}/f${file++}.txt`]: 'x' } };
     if (stage === 'review') {
       const pass = passOf(prompt);
       seen[pass] = (seen[pass] ?? 0) + 1;
@@ -37,7 +37,7 @@ async function run({ sets, skills = [], roles, tasks, verdicts = () => 'ok', par
     throw new Error(stage);
   };
   const session = RoomSession.create({ dataDir, settings: testSettings(buildsRoot), runTurn: fakeRunTurn(respond, calls) },
-    { project: 'rev-app', task: 't', roles, parallel });
+    { project: 'rev-app', task: 't', roles, team });
   await session.kick();
   await session.gate({ gate: 'plan', decision: 'approve' });
   const reviews = calls.filter(c => c.stage === 'review').map(c => ({ pass: passOf(c.prompt), agent: c.agent, mode: c.mode, prompt: c.prompt }));
@@ -99,10 +99,10 @@ test('the coder never reviews its own task when someone else can', async () => {
   assert.deepEqual(reviews.map(r => `${r.pass}:${r.agent}`), ['security:codex']);
 });
 
-test('parallel tasks get the same passes in the merge queue', async () => {
+test('the parts of a team get the same passes when they are merged', async () => {
   const roles = { orchestrator: 'codex', coders: ['claude', 'agy'], reviewer: null };
-  const { session, reviews } = await run({ sets: ['security'], roles, parallel: true, tasks: [
-    { title: 'A', assignee: 'claude', description: 'd' }, { title: 'B', assignee: 'agy', description: 'e' },
+  const { session, reviews } = await run({ sets: ['security'], roles, team: true, tasks: [
+    { title: 'A', assignee: 'claude', description: 'd', owns: ['a/'] }, { title: 'B', assignee: 'agy', description: 'e', owns: ['b/'] },
   ] });
   assert.deepEqual(reviews.map(r => r.pass), ['security', 'security']);
   assert.deepEqual(session.state.plan.tasks.map(t => t.status), ['done', 'done']);

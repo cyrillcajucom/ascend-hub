@@ -73,6 +73,51 @@ const REVIEW_PASSES = {
   },
 };
 
+// A plan several coders build at once: what they share comes first, then parts with files of their own, then one that joins them.
+function teamPlanRules(team, coders, size, sets) {
+  const [one, two = one, three = one] = coders;
+  const example = { tasks: [
+    { title: 'Connections', assignee: one, owns: ['package.json', 'src/shared/'], description: 'Install what is needed. Write src/shared/planets.js: export const planets, an array of { name: string, size: number, color: "#rrggbb" }, with three real entries. Check: npm test.' },
+    { title: 'Scene', assignee: two, owns: ['src/scene/'], after: [1], description: 'Export createScene(canvas, planets) from src/scene/index.js. Import planets only from src/shared/planets.js. Tests in src/scene/. Check: npm test.' },
+    { title: 'Controls', assignee: three, owns: ['src/controls/'], after: [1], description: 'Export createControls(root, { onSpeed(value: number 0 to 10) }) from src/controls/index.js. Tests in src/controls/. Check: npm test.' },
+    { title: 'Join', assignee: one, owns: ['.'], after: [2, 3], description: 'Connect the scene and the controls in src/app/ and index.html, and test that they work together. Check: npm test.' },
+  ], options: ['Give the data its own part', 'Leave out the controls'] };
+  return [
+    `You are the orchestrator of a team. Several coders build this at the same time, each in its own copy of the project, up to ${size} at once. Split the owner's task into parts that never touch each other's files.`,
+    `The coders are:\n${team}\nPlan around what each coder can run, and give the parts to different coders.`,
+    '1. Start with one part called Connections, which runs alone. It writes real files with the exact names, sizes, types and data that the other parts import, and it owns every shared file (package.json, lock files, settings) and installs what is needed.',
+    '2. Then plan 2 to 6 parts of about the same size. Each has its own folder and its own tests, and waits only for what it really needs ("after").',
+    '3. End with one part called Join, which waits for all the others, connects them and owns the files where the app starts, or "." for everything.',
+    'A small task needs fewer parts. A part that only waits for another saves no time: put it into that one.',
+    'Every part needs "owns": the files and folders only this part may change, 1 to 12 paths from the project\'s own folder, without patterns such as *.js. Two parts that can run at the same time never own the same file. The room takes out what a part changes elsewhere.',
+    'In each description say exactly what the part imports, what it exports, and how to check it. The coders do not see each other\'s work until it is merged.',
+    `Reply with one fenced json block, 1 to 20 tasks. "after" lists earlier task numbers:\n\`\`\`json\n${JSON.stringify(example, null, 1)}\n\`\`\``,
+    'options lists 2 to 4 short changes the owner might want instead (each under 160 characters). If the owner asked for changes in the conversation, apply them.',
+    sets ? `Role sets:\n${sets}\nGive each task that fits a set a "role" with that set's id, and assign it to an agent who wears that set when there is one. Leave "role" out for other tasks.` : '',
+    'Do not edit files.',
+  ].filter(Boolean).join('\n');
+}
+
+// The next message in a conversation that already knows the task.
+function goOnRules({ task, ownerNotes }) {
+  return [
+    `Go on with task ${task.id}: ${task.title}. Your earlier work is still in this folder.`,
+    task.notes ? `It was not accepted: ${cap(task.notes, 4000)}\nFix that.` : '',
+    task.owns ? `You still own only: ${task.owns.join(', ')}.` : '',
+    ownerNotes?.length ? `The owner's notes, newest last. Follow them:\n${ownerNotes.map(n => `- ${cap(n.text, 1000)}`).join('\n')}` : '',
+    'Do not run git commit; the room commits for you. When you are done, reply with a short summary of what you changed.',
+  ].filter(Boolean).join('\n');
+}
+
+// What a part may change, and who has the rest.
+function ownRules(task, tasks) {
+  if (!task.owns) return '';
+  const rest = tasks.filter(t => t.id !== task.id && t.owns);
+  return [`You own only: ${task.owns.join(', ')}. Change nothing else: the room takes such changes out and sends the work back.`,
+    ...(rest.length ? ['The other parts:', ...rest.map(t => `- part ${t.id}, ${t.title}: ${AGENT_NAMES[t.assignee]} owns ${t.owns.join(', ')}`)] : []),
+  ].join('\n');
+}
+
 function stageRules(stage, agent, roles, extra, roleSets = []) {
   const coders = roles?.coders ?? [];
   const sets = setLines(roleSets, roles);
@@ -95,12 +140,17 @@ function stageRules(stage, agent, roles, extra, roleSets = []) {
       return 'Write the roles the discussion agreed on (or your best proposal) as one fenced json block and nothing else:\n```json\n{"orchestrator": "codex", "coders": ["claude"], "reviewer": "agy", "options": ["Make Claude the reviewer", "Let Antigravity code too"]}\n```\nUse the agent ids codex, claude, agy. reviewer may be null. options lists 2 to 4 short changes the owner might want instead (each under 160 characters). If the owner asked for changes in the conversation, apply them. Do not edit files.'
         + (sets ? `\nAlso add "wear", saying which agent wears which role set, for example "wear": {"claude": ["${roleSets[0].id}"]}. The role sets are:\n${sets}` : '');
     case 'plan':
+      if (extra.team) return teamPlanRules(team, coders, extra.team.size, sets);
       return `You are the orchestrator. Break the owner's task into 1 to 20 small tasks that coders do one at a time, in order.\nThe coders are:\n${team}\nPlan around what each coder can run. Reply with one fenced json block:\n\`\`\`json\n{"tasks": [{"title": "short title", "assignee": "${coders[0] ?? 'claude'}", "description": "what to do and how to check it"}], "options": ["Merge tasks 1 and 2", "Add a test task"]}\n\`\`\`\noptions lists 2 to 4 short changes the owner might want instead (each under 160 characters). If the owner asked for changes in the conversation, apply them.\n${extra.repos?.length ? 'Several repos: give every task "repo" with one id from REPOSITORIES. A task changes only its own repo, so split work that spans repos into one task per repo.\n' : ''}${coders.length > 1 && !extra.repos?.length ? 'For at most one hard task where approaches may differ, add "race": true: every coder then attempts it in parallel and the best attempt is kept. Races cost one attempt per coder, so use them sparingly.\n' : ''}${sets ? `Role sets:\n${sets}\nGive each task that fits a set a "role" with that set's id, and assign it to an agent who wears that set when there is one. Leave "role" out for other tasks.\n` : ''}Do not edit files.`;
     case 'build':
+      if (extra.goOn) return goOnRules(extra);
       return [
         `You are a coder. You ${CAPABILITIES[agent]}.`,
         `Do ONLY task ${extra.task.id}: ${extra.task.title}`,
         cap(extra.task.description, 2000),
+        ownRules(extra.task, extra.team?.tasks ?? []),
+        ...(extra.task.tried ?? []).map(t => `${AGENT_NAMES[t.agent]} tried this twice before you and it was not accepted:\n${t.failures.map((f, i) => `${i + 1}. ${cap(f, 1500)}`).join('\n')}\nFind out why before you go on; a different approach may be better.`),
+        extra.unfinished ? 'This folder already holds unfinished work on this task. Look at it first, keep what is good and go on from there.' : '',
         extra.task.notes ? `Your previous attempt was not accepted: ${cap(extra.task.notes, 4000)}\nFix that.` : '',
         extra.task.advice?.length ? `ADVICE from the other agents before you started. Weigh it; you decide and you act:\n${extra.task.advice.map(a => `- ${AGENT_NAMES[a.agent]}: ${cap(a.text, 1500)}`).join('\n')}` : '',
         roleRules(extra.task.role, roleSets),
@@ -204,6 +254,8 @@ function templateRules(stage, extra) {
 }
 
 export function buildPrompt({ stage, agent, roles, task, planText = '', transcript = [], extra = {}, memory = [], roleSets = [] }) {
+  // It already has everything else.
+  if (extra.goOn) return `Room stage: ${stage}\n${stageRules(stage, agent, roles, extra, roleSets)}`;
   const mine = rolesOf(agent, roles);
   const fixed = [
     `Room stage: ${stage}`,
@@ -211,7 +263,6 @@ export function buildPrompt({ stage, agent, roles, task, planText = '', transcri
     '',
     stageRules(stage, agent, roles, extra, roleSets),
     templateRules(stage, extra),
-    extra.parallel && stage === 'plan' ? 'Tasks run at the same time unless ordered: give a task "after": [numbers of earlier tasks it needs first]. Tasks that change the same files must be ordered, or their merges conflict.' : '',
     memory.length ? `\nPROJECT MEMORY (owner-approved notes from earlier sessions):\n${cap(memory.map(n => `- ${n}`).join('\n'), 3000)}` : '',
     '',
     DEBATE_STAGES.has(stage) ? 'QUESTION:' : 'OWNER TASK:',

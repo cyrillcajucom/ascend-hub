@@ -7,7 +7,7 @@ import { conversationId, errorText, RATE_LIMITED, shellCommands, skillReads, sub
 import { dangerousCommand } from './guard.mjs';
 import { AGENT_IDS, extractJsonBlock, isReady, validateJudge, validatePlan, validateProgress, validateReassign, validateRoles, validateVerdict } from './parse.mjs';
 import { PROJECT_NAME, resolveDebateFolder, resolveProjectDir, resolveRepo, roomError } from './paths.mjs';
-import { branchDiff, commitAll, commitDiff, conflictMarkers, createProject, createWorktree, suggestCheck, deleteBranch, excludeFromGit, fastForward, finishWorktree, githubItem, headCommit, lastCommitDiff, linkDependencies, openPullRequest, postPrReview, renderPlan, resetTo, rollback, rootCommit, runCheck, squashMerge, workingDiff, coveragePercent, trackedFiles } from './project.mjs';
+import { branchDiff, commitAll, commitDiff, createProject, createWorktree, suggestCheck, deleteBranch, excludeFromGit, fastForward, finishWorktree, githubItem, headCommit, lastCommitDiff, linkDependencies, openPullRequest, postPrReview, renderPlan, resetTo, rollback, rootCommit, runCheck, workingDiff, coveragePercent, trackedFiles } from './project.mjs';
 import { AGENT_NAMES, buildPrompt } from './prompts.mjs';
 import { attention, GATES } from './attention.mjs';
 import { cleanLimits, DEFAULT_LIMITS, sessionLimitHit } from './limits.mjs';
@@ -16,6 +16,8 @@ import { claudeQuota, fullness, latestCodexQuota, NEAR_FULL, retryTime } from '.
 import { activeRoleSets, installSkills } from './skills.mjs';
 import { recordOffers, recordRead } from './skill-usage.mjs';
 import { attachmentLines, cleanAttachments, copyAttachments, saveAttachments, taskReferences } from './attachments.mjs';
+import { DEFAULT_TEAM, MAX_TEAM } from './parts.mjs';
+import { dropParts, handOver, runPool, settle } from './pool.mjs';
 import { MAX_WRONG, newCode, phoneChoices } from './phone.mjs';
 import { capturePreview, findBrowser, liveScreen, validatePreview } from './preview.mjs';
 import { appendJsonLine, readJson, readJsonLines, writeJsonAtomic } from './store.mjs';
@@ -66,6 +68,19 @@ function cleanModels(value) {
   return models;
 }
 
+// Several parts at once, each with its own files. size: how many at once; null leaves it to the number of coders.
+function chooseTeam(body, { bugfix, repos }) {
+  const { team, parallel } = body;
+  if (!given(team) || team === false) return parallel === true && !bugfix && !repos ? { size: null } : null;
+  const size = team === true ? null : team?.size ?? null;
+  if ((team !== true && (typeof team !== 'object' || Array.isArray(team))) || (size !== null && !(Number.isInteger(size) && size >= 2 && size <= MAX_TEAM))) {
+    throw roomError('TEAM_INVALID', `A team has 2 to ${MAX_TEAM} parts at once.`);
+  }
+  if (bugfix || repos) throw roomError('TEAM_NOT_HERE', `A team cannot do ${bugfix ? 'a bug fix, which goes step by step' : 'work in several repos'}.`);
+  return { size };
+}
+
+const clock = iso => new Date(iso).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
 const cap = (text, max) => (text.length > max ? `${text.slice(0, max)}\n[truncated]` : text);
 const given = value => value !== undefined && value !== null && value !== '';
 
@@ -115,6 +130,7 @@ export class RoomSession {
       if (value !== undefined && value !== null && (typeof value !== 'string' || value.length > 500)) throw roomError(`${name.toUpperCase()}_INVALID`);
     }
     if (body.parallel !== undefined && body.parallel !== null && typeof body.parallel !== 'boolean') throw roomError('PARALLEL_INVALID');
+    const team = chooseTeam(body, { bugfix: template === 'bugfix', repos: Array.isArray(body.extraRepos) && body.extraRepos.length > 0 });
     if (body.raceGate !== undefined && body.raceGate !== null && typeof body.raceGate !== 'boolean') throw roomError('RACE_GATE_INVALID');
     if (body.keepGoing !== undefined && body.keepGoing !== null && typeof body.keepGoing !== 'boolean') throw roomError('KEEP_GOING_INVALID');
     if (body.advisers !== undefined && body.advisers !== null && typeof body.advisers !== 'boolean') throw roomError('ADVISERS_INVALID');
@@ -202,8 +218,7 @@ export class RoomSession {
       ...(found ? { issue: { number: found.number, title: found.title, url: found.url } } : {}),
       plan: null, discussTurns: 0, pause: null, active: null, createdAt: new Date().toISOString(),
       repo: repoInfo, check: check?.trim() || null, lint: body.lint?.trim() || null, coverage: body.coverage?.trim() || null, limits, turns: 0, workMs: 0, usage: {}, template, models,
-      // A bug fix is red-then-green in order, and several repos run one task at a time, so neither runs tasks in parallel.
-      parallel: body.parallel === true && template !== 'bugfix' && !extras.length, roleSets, preview,
+      team, roleSets, preview,
       ...(extras.length ? { extraRepos: extras } : {}),
       // The owner picks among race attempts that pass, instead of the judge's pick merging at once.
       raceGate: body.raceGate === true,
@@ -252,6 +267,9 @@ export class RoomSession {
   static load({ settings, runTurn }, dir) {
     const state = readJson(join(dir, 'state.json'));
     state.active = null;
+    // Sessions from before teams: "parallel tasks" is one, only without owned files.
+    if (state.parallel === true && !state.team) state.team = { size: null };
+    if (state.team) state.working = [];
     // A check that was running when the room stopped is not running any more.
     state.checking = null;
     const session = new RoomSession({ dir, settings, runTurn, state, transcript: readJsonLines(join(dir, 'transcript.jsonl')) });
@@ -316,15 +334,20 @@ export class RoomSession {
   }
 
   // The session folder's uncommitted changes, for the Changes tab while a coder edits there.
-  // shortcut: parallel and race attempts edit in their own worktrees and are not shown; list those worktrees too if that matters.
+  // shortcut: race attempts edit in their own worktrees and are not shown; list those worktrees too if that matters.
   liveDiff() {
-    const { mode, projectDir, plan, active } = this.state;
+    const { mode, projectDir, plan, active, team } = this.state;
     // A debate's folder is the owner's own checkout: its uncommitted work is none of the room's business.
     if (mode === 'debate') throw roomError('LIVE_DIFF_BUILD_ONLY');
+    if (team) {
+      const parts = (plan?.tasks ?? []).filter(t => t.copy && existsSync(t.copy.dir)).map(t => ({ t, ...workingDiff(t.copy.dir, 60_000) })).filter(p => p.files);
+      return { at: new Date().toISOString(), agent: null, activity: null, task: null, elsewhere: false, files: parts.reduce((sum, p) => sum + p.files, 0),
+        text: parts.map(({ t, text }) => `# ${t.id}. ${t.title} (${AGENT_NAMES[t.assignee]})\n${text}`).join('\n\n') };
+    }
     const task = plan?.tasks.find(t => t.status === 'running') ?? null;
     return {
       at: new Date().toISOString(), agent: active?.agent ?? null, activity: active?.activity ?? null,
-      task: task && { id: task.id, title: task.title, assignee: task.assignee }, elsewhere: Boolean(active?.activity?.match(/in parallel|^racing/)),
+      task: task && { id: task.id, title: task.title, assignee: task.assignee }, elsewhere: Boolean(active?.activity?.startsWith('racing')),
       ...workingDiff(task ? this.taskDir(task) : projectDir),
     };
   }
@@ -451,7 +474,19 @@ export class RoomSession {
     return !TERMINAL.has(this.state.stage) && !this.state.pause && !GATES[this.state.stage];
   }
 
+  // Lets a waiting pool look again: an answer came, a pause ended, or (ms) an AI's limit is over.
+  wake() { this.waker?.(); }
+
+  woken(ms = Infinity) {
+    return new Promise(resolve => {
+      const timer = Number.isFinite(ms) ? setTimeout(resolve, Math.min(ms, 2 ** 31 - 1)) : null;
+      timer?.unref?.();
+      this.waker = () => { clearTimeout(timer); resolve(); };
+    });
+  }
+
   kick() {
+    if (this.loop) this.wake();
     if (!this.loop && this.canRun()) this.loop = this.run().finally(() => { this.loop = null; });
     return this.loop;
   }
@@ -484,9 +519,19 @@ export class RoomSession {
     return buildPrompt({
       stage, agent, roles: this.state.roles, task: this.state.task,
       planText: this.state.plan ? renderPlan(this.state.plan.tasks) : '', transcript: this.transcript,
-      extra: { template: this.state.template, parallel: this.state.parallel, attached: attachmentLines(this.state.attachments, this.state.fileRefs), ownerNotes: this.state.ownerNotes, connectors: this.connectors, repos: this.repoList, ...extra },
+      extra: { template: this.state.template, team: this.state.team && { size: this.teamSize, tasks: this.state.plan?.tasks ?? [] }, attached: attachmentLines(this.state.attachments, this.state.fileRefs), ownerNotes: this.state.ownerNotes, connectors: this.connectors, repos: this.repoList, ...extra },
       memory: this.projectMemory(), roleSets: this.state.roleSets ?? [],
     });
+  }
+
+  // How many parts run at once: what the owner chose, else one for each coder, 2 or 3.
+  get teamSize() {
+    return this.state.team?.size ?? Math.min(DEFAULT_TEAM, Math.max(2, this.state.roles?.coders.length ?? DEFAULT_TEAM));
+  }
+
+  // A plan from an AI or the owner, against this session's coders, role sets, repos and team rules.
+  checkPlan(plan) {
+    return validatePlan(plan, this.state.roles.coders, this.setIds, this.repoList.map(r => r.id), { team: Boolean(this.state.team) });
   }
 
   get setIds() { return (this.state.roleSets ?? []).map(s => s.id); }
@@ -515,7 +560,8 @@ export class RoomSession {
     try { return this.state.mode === 'debate' ? [] : readMemory(this.dataDir, memoryKey(this.state)); } catch { return []; }
   }
 
-  // A side turn (race or parallel task) runs in its own worktree (cwd), leaves the deck's active agent alone and reports failure instead of pausing.
+  // A side turn (a race attempt or a team's part) runs in its own worktree (cwd), leaves the deck's active agent alone and reports failure
+  // instead of pausing. Those of a task are listed in state.working while they run.
   // task: the plan task this turn works on, so the skills the agent opens are recorded on it, and the conversation it can go on with.
   // resume: { id, prompt } goes on with an earlier conversation; when that fails, the retry is a new one with the whole prompt.
   async turn(agent, mode, prompt, activity, to = [], { cwd = this.state.projectDir, side = false, task = null, resume = null } = {}) {
@@ -549,15 +595,21 @@ export class RoomSession {
         blocked = shellCommands(agent, event).map(c => dangerousCommand(c, cwd)).find(Boolean) ?? null;
         if (blocked) controller.abort();
       };
+      const seat = side && task ? { task: task.id, agent, activity, since: new Date().toISOString() } : null;
+      if (seat) {
+        this.state.working = [...(this.state.working ?? []), seat];
+        this.save();
+      }
       const result = await this.runTurn(invocation, { cwd, timeoutMs, signal: controller.signal, onEvent });
+      if (seat) this.state.working = this.state.working.filter(w => w !== seat);
       this.controllers.delete(controller);
       rmSync(outFile, { force: true });
       if (task) {
         this.noteReads(task, agent, record.reads);
-        if (mode === 'edit' && record.conversation) task.conversation = { agent, id: record.conversation };
+        if (side && mode === 'edit' && record.conversation) task.conversation = { agent, id: record.conversation };
       }
       if (this.state.stage === 'stopped') return null;
-      if (blocked) return this.blockedTurn(agent, blocked, side, result.durationMs, record.usage);
+      if (blocked) return this.blockedTurn(agent, blocked, side, result.durationMs, record.usage, task);
       if (result.aborted) return null;
       const limited = result.ok ? null : this.rateLimit(agent, result, record.errors);
       if (limited) return this.limitedTurn(agent, limited, side, task);
@@ -577,11 +629,12 @@ export class RoomSession {
     return null;
   }
 
-  blockedTurn(agent, { command, why }, side, durationMs, usage) {
+  blockedTurn(agent, { command, why }, side, durationMs, usage, task) {
     if (!side) this.setActive(null);
     this.countTurn(agent, durationMs, usage);
     this.say('room', `Stopped ${AGENT_NAMES[agent]}'s turn: it ran \`${command.slice(0, 300)}\`, which ${why}.`);
-    // A race or parallel attempt just fails; the main turn pauses so the owner decides.
+    // A side turn just fails, and its AI is told why; the main turn pauses so the owner decides.
+    if (side && task) task.blocked = `the room stopped the turn because it ran \`${command.slice(0, 300)}\`, which ${why}. Do the work without that command.`;
     if (!side) this.pauseWith(`${AGENT_NAMES[agent]} tried a command the room does not allow (it ${why}). Retry runs the step again; Stop ends the session.`, { kind: 'guard', agent });
     return null;
   }
@@ -598,18 +651,23 @@ export class RoomSession {
   limitedTurn(agent, { retryAt }, side, task) {
     if (!side) this.setActive(null);
     const name = AGENT_NAMES[agent];
-    const when = new Date(retryAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
-    // A part that runs beside others waits by itself. shortcut: a race attempt just counts as failed; its rivals go on.
+    // An AI at its limit rests, and the pool gives its parts to another or waits. shortcut: a race attempt just counts as failed; its rivals go on.
     if (side) {
-      if (task && !task.race) task.limitedUntil = retryAt;
-      this.say('room', task && !task.race ? `${name} hit a limit until ${when}.` : `${name} hit a rate limit; this attempt counts as failed.`, { task: task?.id });
+      if (!task?.race) (this.state.resting ??= {})[agent] = retryAt;
+      this.say('room', task?.race ? `${name} hit a rate limit; this attempt counts as failed.` : `${name} hit its limit until ${clock(retryAt)}.`, { task: task?.id });
       return null;
     }
+    return this.waitForLimit(agent, retryAt);
+  }
+
+  // Pauses until the limit is over; the room then goes on by itself.
+  waitForLimit(agent, retryAt) {
+    const name = AGENT_NAMES[agent];
     const tries = this.state.rateRetries ?? 0;
     if (tries >= AUTO_RETRIES) {
       this.pauseWith(`${name} is still rate-limited after ${tries} automatic retries. Press Retry when it has quota again.`, { kind: 'rate-limit', agent, retryAt: null });
     } else {
-      this.pauseWith(`${name} hit a rate limit. The room retries by itself at ${when}, or press Retry.`, { kind: 'rate-limit', agent, retryAt });
+      this.pauseWith(`${name} hit a rate limit. The room retries by itself at ${clock(retryAt)}, or press Retry.`, { kind: 'rate-limit', agent, retryAt });
     }
     this.scheduleRetry();
     return null;
@@ -685,7 +743,7 @@ export class RoomSession {
 
   async planStep() {
     const { roles } = this.state;
-    const plan = await this.jsonTurn(roles.orchestrator, this.prompt('plan', roles.orchestrator), 'planning', v => validatePlan(v, roles.coders, this.setIds, this.repoList.map(r => r.id)), []);
+    const plan = await this.jsonTurn(roles.orchestrator, this.prompt('plan', roles.orchestrator), 'planning', v => this.checkPlan(v), []);
     if (!plan) return;
     this.setPlan(plan.tasks, 'plan: initial plan', plan.options);
     this.state.stage = 'gate-plan';
@@ -722,10 +780,7 @@ export class RoomSession {
       }
       this.say('room', 'Checks pass before any change; the refactor must keep them green.');
     }
-    if (state.parallel) {
-      const batch = this.readyBatch();
-      if (batch.length > 1) return this.parallelTasks(batch);
-    }
+    if (state.team) return runPool(this);
     if (task.status !== 'review') {
       const allowed = (state.limits?.rounds ?? Infinity) + (task.extraRounds ?? 0);
       if ((task.rounds ?? 0) >= allowed) {
@@ -1067,134 +1122,16 @@ export class RoomSession {
     delete this.state.raceTask;
   }
 
-  // Pending tasks whose earlier tasks are finished, at most one per coder; a race always runs on its own.
-  readyBatch() {
-    const { plan, limits } = this.state;
-    const finished = id => ['done', 'skipped'].includes(plan.tasks.find(t => t.id === id)?.status);
-    const busy = new Set();
-    const batch = [];
-    for (const t of plan.tasks) {
-      const allowed = (limits?.rounds ?? Infinity) + (t.extraRounds ?? 0);
-      if (t.status !== 'pending' || t.race || t.pendingReassign || busy.has(t.assignee) || (t.rounds ?? 0) >= allowed || !(t.after ?? []).every(finished)) continue;
-      busy.add(t.assignee);
-      batch.push(t);
-    }
-    return batch;
-  }
-
-  // Independent tasks run at once, each in its own worktree; then the merge queue lands them one at a time, in plan order.
-  async parallelTasks(batch) {
-    const state = this.state;
-    rollback(state.projectDir);
-    const base = headCommit(state.projectDir);
-    const to = state.roles.reviewer ? [state.roles.reviewer] : [state.roles.orchestrator];
-    const items = batch.map(task => ({
-      task, branch: `room/par-${state.id.slice(-6)}-t${task.id}`,
-      dir: join(this.settings.buildsRoot, 'worktrees', `${basename(state.projectDir)}-t${task.id}`),
-    }));
-    const taken = new Set(batch.map(t => t.assignee));
-    for (const { task } of items) {
-      // A parallel task only moves to a coder with no other task in this batch.
-      const from = task.assignee;
-      if (this.limitAware(task, taken)) { taken.delete(from); taken.add(task.assignee); }
-      task.rounds = (task.rounds ?? 0) + 1;
-      task.status = 'running';
-      this.say('room', `Task ${task.id}: ${task.title} → ${AGENT_NAMES[task.assignee]}`, { kind: 'assign', by: state.roles.orchestrator, to: [task.assignee] });
-    }
-    const prompts = Object.fromEntries(items.map(({ task }) => [task.id, this.prompt('build', task.assignee, { task })]));
-    this.setActive(batch[0].assignee, `${batch.length} tasks in parallel`);
-    try {
-      await this.inWorktrees(items, async item => {
-        const { task } = item;
-        const text = await this.turn(task.assignee, 'edit', prompts[task.id], 'editing', to, { cwd: item.dir, side: true, task });
-        if (text === null) return void (item.why = 'the turn failed');
-        if (!this.sideCommit(item.dir, base, `task-${task.id}: ${task.title}`)) item.why = 'no changes were made';
-      }, async () => {
-        this.setActive(null);
-        for (const item of items) {
-          if (state.stage === 'stopped' || state.pause) return;
-          if (item.why) await this.taskFailed(item.task, item.why);
-          else await this.mergeTask(item);
-        }
-      });
-    } finally {
-      if (state.active?.activity?.endsWith('in parallel')) this.setActive(null);
-      for (const { task } of items) if (task.status === 'running') task.status = 'pending';
-      this.save();
-    }
-  }
-
-  // One merge-queue step: squash the task in, run the checks and the review on the merged code; any failure undoes this merge only.
-  async mergeTask({ task, branch }) {
-    const state = this.state;
-    const before = headCommit(state.projectDir);
-    task.before ??= before;
-    const message = `task-${task.id}: ${task.title}`;
-    const undo = () => {
-      resetTo(state.projectDir, before);
-      task.commit = null;
-      task.passed = [];
-    };
-    const merged = squashMerge(state.projectDir, branch, message, { keepConflict: true });
-    if (merged.conflict) {
-      const resolved = await this.arbitrate(task, merged.conflict, message, before);
-      if (resolved === null) return;
-      if (!resolved.commit) return this.taskFailed(task, `its changes conflict with work merged before it (${merged.conflict.join(', ')}) and ${resolved.why}. Redo it on top of the current code.`);
-      merged.commit = resolved.commit;
-    }
-    if (!merged.commit) return this.taskFailed(task, 'nothing was left to merge');
-    task.commit = merged.commit;
-    this.say('room', `Merged task ${task.id} as ${task.commit} "${message}".`);
-    if (state.check) {
-      const result = await this.runChecks(state.projectDir, `task ${task.id} after merging`);
-      if (result === null) return;
-      task.check = result;
-      if (!result.ok) {
-        undo();
-        return this.taskFailed(task, `the checks failed after merging (${state.check}):\n${result.output.slice(-3000)}`);
-      }
-      this.say('room', `Checks passed after merging task ${task.id} (${Math.round(result.ms / 1000)}s).`);
-    }
-    if (!(await this.measure(task))) return undo();
-    const review = await this.runReviews(task);
-    if (!review) return undo();
-    if (!review.ok) {
-      undo();
-      return this.taskFailed(task, review.notes);
-    }
-    task.status = 'done';
-    this.save();
-  }
-
-  // One arbiter turn for a conflicted merge-queue merge: the task's coder resolves the markers in place, and the checks and
-  // review that follow judge the result. { commit }, { why } when it did not resolve, or null when the session paused or stopped.
-  async arbitrate(task, files, message, before) {
-    const { projectDir } = this.state;
-    const agent = task.assignee;
-    this.say('room', `Task ${task.id} conflicts with work merged before it (${files.join(', ')}). ${AGENT_NAMES[agent]} gets one turn to resolve it.`,
-      { kind: 'assign', by: this.state.roles.orchestrator, to: [agent] });
-    const text = await this.turn(agent, 'edit', this.prompt('arbiter', agent, { task, files }), 'resolving a conflict', [], { task });
-    const undo = why => {
-      rollback(projectDir);
-      resetTo(projectDir, before);
-      return why;
-    };
-    if (text === null) return undo(null);
-    const left = conflictMarkers(projectDir, files);
-    if (left.length) return undo({ why: `the arbiter left conflict markers in ${left.join(', ')}` });
-    // Codex and Antigravity may commit themselves; that commit is the resolution.
-    const commit = commitAll(projectDir, message) ?? (headCommit(projectDir) !== before ? headCommit(projectDir) : null);
-    if (!commit) return undo({ why: 'the arbiter left nothing to commit' });
-    this.say('room', `${AGENT_NAMES[agent]} resolved the conflict in ${files.join(', ')}.`);
-    return { commit };
-  }
-
-  async taskFailed(task, reason) {
+  noteFailure(task, reason) {
     task.attempts += 1;
     task.passed = [];
     task.notes = reason;
     task.failures = [...(task.failures ?? []), String(reason).slice(0, 1500)].slice(-3);
-    this.say('room', `Task ${task.id} attempt ${task.attempts} not accepted: ${reason}`);
+    this.say('room', `Task ${task.id} attempt ${task.attempts} not accepted: ${reason}`, { task: task.id });
+  }
+
+  async taskFailed(task, reason) {
+    this.noteFailure(task, reason);
     // The loop guard stops another round (a retry or a reassignment), never a skip: a task going in circles waits for the owner.
     const skipping = task.attempts >= 2 && task.reassigned;
     const overRounds = !skipping && (task.rounds ?? 0) >= (this.state.limits?.rounds ?? Infinity) + (task.extraRounds ?? 0);
@@ -1337,7 +1274,7 @@ export class RoomSession {
     } else if (gate === 'plan') {
       if (decision !== 'approve') throw roomError('DECISION_INVALID');
       if (plan !== undefined) {
-        const checked = validatePlan(plan, state.roles.coders, this.setIds, this.repoList.map(r => r.id));
+        const checked = this.checkPlan(plan);
         if (!checked.ok) throw roomError('PLAN_INVALID', checked.error);
         this.setPlan(checked.value.tasks, 'plan: owner edits');
       }
@@ -1401,11 +1338,11 @@ export class RoomSession {
   }
 
   // Limit-aware assignment: a task whose coder has used 90% or more of a window moves, before it runs, to the coder with
-  // the most room left (one outside `taken`). True when it moved.
-  limitAware(task, taken = new Set()) {
+  // the most room left. True when it moved.
+  limitAware(task) {
     const full = this.fullness(task.assignee);
     if (full < NEAR_FULL) return false;
-    const [to] = (this.state.roles?.coders ?? []).filter(c => c !== task.assignee && !taken.has(c))
+    const [to] = (this.state.roles?.coders ?? []).filter(c => c !== task.assignee)
       .map(c => [c, this.fullness(c)]).filter(([, f]) => f < NEAR_FULL).sort((a, b) => a[1] - b[1])[0] ?? [];
     if (!to) return false;
     this.say('room', `Task ${task.id} moved from ${AGENT_NAMES[task.assignee]} (${full}% of a usage window used) to ${AGENT_NAMES[to]}.`);
@@ -1428,31 +1365,38 @@ export class RoomSession {
   rewind({ to, task: id } = {}) {
     const state = this.state;
     if (state.mode === 'debate') throw roomError('REWIND_BUILD_ONLY');
-    const waiting = state.pause || (GATES[state.stage] && state.stage !== 'gate-race');
+    const waiting = !this.dropping && (state.pause || (GATES[state.stage] && state.stage !== 'gate-race'));
     if (!waiting || TERMINAL.has(state.stage)) throw roomError('REWIND_NOT_NOW', 'Rewind while the session is paused or waiting at a gate (not the race gate).');
+    if (!['roles', 'plan', 'task'].includes(to)) throw roomError('REWIND_INVALID', 'Rewind to roles, plan or a task.');
+    if (to === 'plan' && !state.roles) throw roomError('REWIND_INVALID', 'There are no roles yet.');
+    if (to === 'task' && !state.plan?.tasks.some(t => t.id === id)) throw roomError('REWIND_INVALID', `There is no task ${id}.`);
+    // A team's other parts may still be at work: they are ended, and every copy goes.
+    return state.team ? dropParts(this).then(() => this.goBack(to, id)) : this.goBack(to, id);
+  }
+
+  goBack(to, id) {
+    const state = this.state;
     let label;
-    if (to === 'roles' || to === 'plan') {
-      if (to === 'plan' && !state.roles) throw roomError('REWIND_INVALID', 'There are no roles yet.');
+    if (to !== 'task') {
       state.stage = to;
       label = to === 'roles' ? 'the roles' : 'the plan';
-    } else if (to === 'task') {
-      const tasks = state.plan?.tasks ?? [];
-      if (!tasks.some(t => t.id === id)) throw roomError('REWIND_INVALID', `There is no task ${id}.`);
-      const again = tasks.filter(t => t.id >= id);
+    } else {
+      const { tasks } = state.plan;
+      // A team merges parts as they get ready, so what was merged after the first one to go is done again too.
+      const first = Math.min(...tasks.filter(t => t.id >= id && t.landed).map(t => t.landed));
+      const again = tasks.filter(t => t.id >= id || t.landed > first);
       // Each repo goes back to where its earliest rewound task began (one folder unless the session has several repos).
       for (const dir of new Set([state.projectDir, ...again.map(t => this.taskDir(t))])) {
-        const start = again.filter(t => t.before && this.taskDir(t) === dir).sort((a, b) => a.id - b.id)[0]?.before;
+        const start = again.filter(t => t.before && this.taskDir(t) === dir).sort((a, b) => (a.landed ?? a.id) - (b.landed ?? b.id))[0]?.before;
         rollback(dir);
         if (start) resetTo(dir, start);
       }
       for (const t of again) {
-        for (const key of ['commit', 'check', 'lint', 'coverage', 'before', 'raced', 'failures', 'keptGoing', 'extraRounds', 'skillsRead', 'pendingReassign']) delete t[key];
+        for (const key of ['commit', 'check', 'lint', 'coverage', 'before', 'raced', 'failures', 'keptGoing', 'extraRounds', 'skillsRead', 'pendingReassign', 'landed', 'tried', 'strays', 'refresh', 'look']) delete t[key];
         Object.assign(t, { status: 'pending', attempts: 0, rounds: 0, notes: '', passed: [], reassigned: false });
       }
       state.stage = 'build';
       label = `task ${id}${again.length > 1 ? ` (and the ${again.length - 1} after it)` : ''}`;
-    } else {
-      throw roomError('REWIND_INVALID', 'Rewind to roles, plan or a task.');
     }
     clearTimeout(this.retryTimer);
     state.pause = null;
@@ -1507,27 +1451,36 @@ export class RoomSession {
 
   resume({ action, agent } = {}) {
     const state = this.state;
-    if (!state.pause) throw roomError('NOT_PAUSED');
-    clearTimeout(this.retryTimer);
+    if (!state.pause || this.dropping) throw roomError('NOT_PAUSED');
     if (action === 'stop') return this.stop();
+    const { pause } = state;
+    const asked = state.plan?.tasks.find(t => t.id === pause.task) ?? null;
+    if (action === 'allow' && pause.kind !== 'strays') throw roomError('ACTION_INVALID');
+    clearTimeout(this.retryTimer);
     if (action === 'reassign') {
-      const task = state.stage === 'build' ? state.plan?.tasks.find(t => t.status !== 'done' && t.status !== 'skipped') : null;
+      const task = state.stage === 'build' ? asked ?? state.plan?.tasks.find(t => t.status !== 'done' && t.status !== 'skipped') : null;
       if (!task || !state.roles.coders.includes(agent)) throw roomError('REASSIGN_INVALID');
-      task.assignee = agent;
-      task.attempts = 0;
-      task.status = 'pending';
-      delete task.pendingReassign;
-      this.say('room', `Owner reassigned task ${task.id} to ${AGENT_NAMES[agent]}.`);
-    } else if (action !== 'retry') {
+      if (state.team) {
+        settle(this, task, 'retry', pause);
+        if (agent !== task.assignee) handOver(this, task, agent, 'because the owner chose it');
+      } else {
+        task.assignee = agent;
+        task.attempts = 0;
+        task.status = 'pending';
+        delete task.pendingReassign;
+        this.say('room', `Owner reassigned task ${task.id} to ${AGENT_NAMES[agent]}.`);
+      }
+    } else if (action !== 'retry' && action !== 'allow') {
       throw roomError('ACTION_INVALID');
     } else if (state.pause.kind === 'turns') {
       state.limits.turns += 10;
     } else if (state.pause.kind === 'minutes') {
       state.limits.minutes += 15;
     } else if (state.pause.kind === 'rounds') {
-      const task = state.plan?.tasks.find(t => t.id === state.pause.task);
-      if (task) task.extraRounds = (task.extraRounds ?? 0) + 1;
+      if (asked) asked.extraRounds = (asked.extraRounds ?? 0) + 1;
     }
+    if (state.team && asked && action !== 'reassign') settle(this, asked, action, pause);
+    if (pause.kind === 'rate-limit') state.resting = {};
     state.pause = null;
     this.save();
     return this.kick();
@@ -1542,7 +1495,7 @@ export class RoomSession {
     for (const controller of this.controllers) controller.abort();
     this.say('room', 'Owner stopped the session.');
     this.save();
-    await this.loop;
+    await (this.state.team ? dropParts(this) : this.loop);
     // A task cut off mid-run never finished, so the board must not keep showing it as running.
     for (const task of this.state.plan?.tasks ?? []) if (task.status === 'running' || task.status === 'review') task.status = 'pending';
     this.save();
