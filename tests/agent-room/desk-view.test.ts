@@ -20,6 +20,12 @@ test("the line under an answer says who answered and why not the first choice", 
     "Codex, quick (picked by Auto). Gemini timed out. Claude gave no answer.");
 });
 
+test("a saved answer says from when it is and to which question", () => {
+  const saved = { at: "2026-12-03T10:00:00Z", question: "What is a thread?", path: "tasks" };
+  assert.equal(answeredBy({ ...base, saved }), "Saved answer from 3 December to “What is a thread?”.");
+  assert.match(answeredBy({ ...base, saved: { ...saved, question: "x".repeat(200) } }), /“x{80}…”\.$/);
+});
+
 test("when nobody answered, the line only says what each AI did", () => {
   assert.equal(answeredBy({ ...base, from: "hub", failed: true, tried: [{ agent: "claude", model: "y", why: "not installed" }] }), "Claude is not installed.");
   assert.equal(answeredBy({ ...base, from: "hub", failed: true }), "");

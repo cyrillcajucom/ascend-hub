@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { buildInvocation, runTurn as realRunTurn } from './agents.mjs';
 import { briefPrompt, consultPrompt, deskPrompt, DESK_NAMES, MAX_MESSAGE, parseReply, teamPrompt } from './brain-prompt.mjs';
 import { EXECUTIVE, fullName } from './brain.mjs';
+import { isGeneral, savedAnswer } from './cache.mjs';
 import { errorText, RATE_LIMITED, shellCommands } from './events.mjs';
 import { dangerousCommand } from './guard.mjs';
 import { agentOrder, LEVELS, pickLevel, withModel } from './models.mjs';
@@ -52,8 +53,20 @@ export class DeskChat {
     if (short.text) {
       this.brain.append(id, { from: 'hub', short: true, ...short });
       this.brain.save(`desk: ${id}`);
+      return message;
+    }
+    const saved = level === 'auto' ? savedAnswer(this.brain, said, this.now()) : null;
+    if (saved) {
+      this.brain.append(id, this.copyOf(saved, id));
+      this.brain.save(`desk: ${id}`);
     } else this.start(id, turn => this.reply(id, message, turn));
     return message;
+  }
+
+  // An answer from another chat is as private as that chat and everything it was drawn from.
+  copyOf({ path, message, question }, id) {
+    const sources = [...new Set([path, ...(message.sources ?? [])])].filter(s => s !== id && s !== EXECUTIVE);
+    return { from: message.from, text: message.text, model: message.model, saved: { at: message.at, question, path }, ...(sources.length ? { sources } : {}) };
   }
 
   // A message the Executive hands to a path. It is answered there as if the owner had typed it.
@@ -63,12 +76,13 @@ export class DeskChat {
     this.start(id, turn => this.reply(id, message, turn));
   }
 
-  // Answers the last question again when nobody did: an error, or Hub closed meanwhile.
-  retry(id) {
+  // Answers the last question again when nobody did: an error, or Hub closed meanwhile. fresh: a saved answer did, and the
+  // owner wants a new one.
+  retry(id, { fresh = false } = {}) {
     this.checkFree(id);
     const messages = this.brain.chat(id);
     const last = messages.at(-1);
-    if (last?.from !== 'you' && !last?.failed) throw roomError('NOTHING_TO_RETRY');
+    if (fresh ? !last?.saved : last?.from !== 'you' && !last?.failed) throw roomError('NOTHING_TO_RETRY');
     const question = messages.findLast(m => m.from === 'you');
     this.start(id, turn => this.reply(id, question, turn));
   }
@@ -186,6 +200,8 @@ export class DeskChat {
     const allowed = this.brain.readers(id);
     const auto = !question.level;
     let level = question.level ?? pickLevel(question.text, { sources: executive ? 0 : this.brain.sources(id).length, code: Boolean(path.repo) });
+    // Whether the next one who asks this may get the same answer. The AI says so itself (see deskPrompt).
+    const mayBeSaved = !path.repo && !question.via && isGeneral(question.text, this.brain.list().map(p => p.name));
     const tried = [];
     const failed = text => ({ from: 'hub', failed: true, text, level, auto, ...(tried.length ? { tried } : {}) });
     if (!allowed.length) return failed('No AI is allowed by every path this chat reads, so nobody can answer. You can change that under "AIs allowed".');
@@ -202,7 +218,7 @@ export class DeskChat {
         if (!view) continue; // unticked while another AI was trying
         const choice = this.settings.models[level][agent];
         turn.agent = agent;
-        const result = await this.runOnce(agent, choice, { path, view, question, mayAskStronger, signal: turn.controller.signal });
+        const result = await this.runOnce(agent, choice, { path, view, question, mayAskStronger, mayBeSaved, signal: turn.controller.signal });
         if (turn.controller.signal.aborted) return null;
         if (result.reply?.stronger && mayAskStronger) {
           tried.push({ agent, model: choice.model, why: STRONGER });
@@ -210,9 +226,10 @@ export class DeskChat {
           return attempt(false);
         }
         if (result.reply) {
-          const { text, actions } = result.reply;
+          const { text, actions, general } = result.reply;
           const done = actions.map(a => this.actions.perform(id, a, { said: view.said, asked: question.text, keep: true, drew: view.drew, now: this.now() }));
-          return { from: agent, text, level, auto, model: choice.model, ...(view.drew.length ? { sources: view.drew } : {}), ...(done.length ? { actions: done } : {}) };
+          return { from: agent, text, level, auto, model: choice.model, ...(view.drew.length ? { sources: view.drew } : {}), ...(done.length ? { actions: done } : {}),
+            ...(mayBeSaved ? { asked: question.id, general: general && !actions.length } : {}) };
         }
         tried.push({ agent, model: choice.model, why: result.why });
       }
@@ -262,8 +279,8 @@ export class DeskChat {
   }
 
   // One AI's try: { reply } or { why }.
-  async runOnce(agent, choice, { path, view, question, mayAskStronger, signal }) {
-    const prompt = deskPrompt({ path, parentName: path.parent && this.brain.get(path.parent).name, ...view, question: question.text, agent, mayAskStronger, now: new Date(this.now()) });
+  async runOnce(agent, choice, { path, view, question, mayAskStronger, mayBeSaved, signal }) {
+    const prompt = deskPrompt({ path, parentName: path.parent && this.brain.get(path.parent).name, ...view, question: question.text, agent, mayAskStronger, mayBeSaved, now: new Date(this.now()) });
     const result = await this.runAgent(agent, choice, { prompt, repo: path.repo, signal });
     if (result.why) return result;
     const reply = parseReply(result.text, path);

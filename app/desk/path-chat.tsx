@@ -46,7 +46,10 @@ const nameOf = (message: DeskMessage, executive: boolean) => {
   return executive && message.from === "claude" ? "Executive (Claude)" : DESK_NAMES[message.from];
 };
 
-function Bubble({ message, executive, paths, act, onOpen }: { message: DeskMessage; executive: boolean; paths: DeskPath[]; act: (n: number, what: "undo" | "accept") => void; onOpen: (id: string) => void }) {
+// again: asks an AI instead of this saved answer; only the newest message has it.
+function Bubble({ message, executive, paths, act, again, onOpen }: {
+  message: DeskMessage; executive: boolean; paths: DeskPath[]; act: (n: number, what: "undo" | "accept") => void; again: (() => void) | null; onOpen: (id: string) => void;
+}) {
   const how = answeredBy(message);
   const placeOf = (action: DeskAction) => {
     const path = paths.find(p => p.id === action.path);
@@ -59,7 +62,7 @@ function Bubble({ message, executive, paths, act, onOpen }: { message: DeskMessa
       {message.actions && message.actions.length > 0 && (
         <ul className="desk-chips">{message.actions.map(a => <Chip key={a.n} action={a} place={placeOf(a)} act={what => act(a.n, what)} onOpen={onOpen} />)}</ul>
       )}
-      {how && <footer title={message.model}>{how}</footer>}
+      {how && <footer title={message.model}>{how}{message.saved && again && <> <Button type="button" size="xs" variant="neutral" onClick={again}>Ask again</Button></>}</footer>}
     </article>
   );
 }
@@ -146,7 +149,8 @@ export function PathChat({ open, paths, due, draft, onDraft, send, done, onOpen 
           <p className="desk-hint">{executive ? `${paths.length ? "" : "Add your first path on the left. "}Claude reads every path that allows it and helps you decide what comes first. Type “remind me tomorrow at 9 to …” or “task … in” and a path’s name, and Hub does it without an AI.`
             : "This path only knows what you tell it here and what is in its notes."}</p>
         )}
-        {messages.map(m => <Bubble key={m.id} message={m} executive={executive} paths={paths} act={(n, what) => void run("act", { message: m.id, n, do: what })} onOpen={onOpen} />)}
+        {messages.map(m => <Bubble key={m.id} message={m} executive={executive} paths={paths} act={(n, what) => void run("act", { message: m.id, n, do: what })}
+          again={m.id === lastId && !busy && !path.archived ? () => void run("retry", { fresh: true }) : null} onOpen={onOpen} />)}
         {thinking && <ThinkingLine thinking={thinking} />}
         {unanswered(messages, thinking) && !path.archived && (
           <p className="desk-thinking">No answer yet. <Button type="button" size="xs" variant="neutral" onClick={() => void run("retry")}>Try again</Button></p>

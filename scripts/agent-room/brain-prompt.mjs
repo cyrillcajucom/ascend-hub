@@ -150,7 +150,13 @@ const weekday = (d, length = 'short') => d.toLocaleDateString('en-GB', { weekday
 const calendar = now => Array.from({ length: 14 }, (_, i) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + i))
   .map(d => `${weekday(d)} ${isoDay(d)}`).join(', ');
 
-export function deskPrompt({ path, parentName, notes, hidden, facts, sources, chat, question, agent, desk, mayAskStronger = false, now = new Date() }) {
+const GENERAL = `Always end with one more block that says whether your answer is general. true: it would be the same for anybody who asks this. false: it used something from the notes, lists or earlier messages above, or it is about the owner or their work.
+\`\`\`json
+{"general": true}
+\`\`\``;
+
+// mayBeSaved: the question looks general, so the answer says whether it is (see cache.mjs).
+export function deskPrompt({ path, parentName, notes, hidden, facts, sources, chat, question, agent, desk, mayAskStronger = false, mayBeSaved = false, now = new Date() }) {
   const name = parentName ? `${parentName} / ${path.name}` : path.name;
   const intro = [
     `${desk ? `You are ${DESK_NAMES[agent]}, the Executive, the assistant at the top of the owner's own app, the Desk. You help them see what today needs, decide what comes first, and send work to the right path.`
@@ -176,7 +182,7 @@ export function deskPrompt({ path, parentName, notes, hidden, facts, sources, ch
       listsSection(desk ? 'YOUR OWN REMINDERS' : 'LISTS OF THIS PATH', facts, relevantNotes(facts?.text ?? '', question, LISTS_BUDGET * share)),
       // The Executive reads every path, so there the empty ones are left out.
       ...sources.flatMap((s, i) => [(!desk || s.notes.trim() || s.hidden) && notesSection(other('NOTES', s.name), s, shared[i]), listsSection(other('LISTS', s.name), s.facts, sharedLists[i])])].filter(Boolean).join('\n\n');
-    const last = `THE OWNER'S MESSAGE:\n${question}`;
+    const last = `${mayBeSaved ? `${GENERAL}\n\n` : ''}THE OWNER'S MESSAGE:\n${question}`;
     const title = 'EARLIER IN THIS CHAT:\n';
     const room = Math.floor((MAX_PROMPT_CHARS - before.length - last.length - title.length - 8) * share);
     const recent = talk.length <= room ? talk : room > 1 ? `…${talk.slice(1 - room)}` : '';
@@ -246,14 +252,19 @@ function readOwnAction(value, { n, type, text }, refuse) {
 
 // Splits an AI's reply into what the owner reads and what the AI asks Hub to do. Every action comes back with a state, so
 // one that Hub cannot do is shown as not done. A json block that is part of the answer stays in the answer.
+// general: the AI's own word on whether its answer would be the same for anybody.
 export function parseReply(text, path) {
   const block = extractJsonBlock(text);
   const value = block.ok ? block.value : null;
   const stronger = value?.stronger === true;
-  if (!stronger && !Array.isArray(value?.actions)) return { text: text.trim(), actions: [], stronger: false };
   const start = [...text.matchAll(/```json\s*\n[\s\S]*?```/g)].at(-1);
+  const without = () => `${text.slice(0, start.index)}${text.slice(start.index + start[0].length)}`.trim();
+  // The mark stands behind the actions, or in their block.
+  if (typeof value?.general === 'boolean' && Object.keys(value).length === 1) return { ...parseReply(without(), path), general: value.general };
+  if (!stronger && !Array.isArray(value?.actions)) return { text: text.trim(), actions: [], stronger: false, general: false };
   return {
-    text: `${text.slice(0, start.index)}${text.slice(start.index + start[0].length)}`.trim(),
+    text: without(),
+    general: value.general === true,
     actions: (Array.isArray(value.actions) ? value.actions : []).slice(0, MAX_ACTIONS).map((a, i) => readAction(a, i + 1, path)),
     stronger,
   };

@@ -38,6 +38,10 @@ const whyNot = ({ agent, why }: { agent: AgentId; why: string }) =>
 
 // Who answered, how strong a model it was, and why an AI that comes first did not.
 export function answeredBy(message: DeskMessage): string {
+  if (message.saved) {
+    const { at, question } = message.saved;
+    return `Saved answer from ${new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "long" })} to “${question.length > 80 ? `${question.slice(0, 80)}…` : question}”.`;
+  }
   const who = message.from === "you" || message.from === "hub" ? [] : [`${DESK_NAMES[message.from]}, ${message.level}${message.auto ? " (picked by Auto)" : ""}`];
   const tried = (message.tried ?? []).map(whyNot);
   return [who.length && tried.length ? `${who[0]}.` : who[0], ...tried].filter(Boolean).join(" ");

@@ -143,7 +143,7 @@ test('an action aimed at another path is refused, not redirected', () => {
 
 test('json that is part of the answer stays in the answer', () => {
   for (const answer of ['Use this:\n```json\n{"name":"hub"}\n```', 'Broken:\n```json\n{"actions": [\n```', 'No block at all', 'A list:\n```json\n[1, 2]\n```']) {
-    assert.deepEqual(parseReply(answer, TASKS), { text: answer, actions: [], stronger: false });
+    assert.deepEqual(parseReply(answer, TASKS), { text: answer, actions: [], stronger: false, general: false });
   }
 });
 
