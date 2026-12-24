@@ -1,0 +1,130 @@
+import { join } from 'node:path';
+import { dayAndTime, time } from './brain-actions.mjs';
+import { EXECUTIVE, fullName } from './brain.mjs';
+import { roomError } from './paths.mjs';
+import { visionReminders } from './reminders.mjs';
+import { readJson, writeJsonAtomic } from './store.mjs';
+import { dayOf } from './trackers.mjs';
+
+const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
+const WINDOW_MS = 4 * 60 * 60_000; // how late a brief may still come, such as when the PC was off
+const WEEK_MS = 7 * 24 * 60 * 60_000;
+const MAX_NEXT = 10;
+const MAX_TASKS = 50;
+const MAX_BRIEF_TASKS = 20;
+
+const lastMidnight = now => new Date(now).setHours(0, 0, 0, 0);
+const byTime = (a, b) => a.at.localeCompare(b.at);
+
+// What the whole Desk holds for today: the lists beside the Executive's chat, and the facts of its two daily briefs.
+// Hub collects all of it, so a brief cannot name work that was never recorded. sessions(sinceMs): the Agent Room sessions
+// that ended since then, as { title, stage }.
+export class Briefs {
+  constructor({ brain, tasks, reminders, trackers, sessions }) {
+    Object.assign(this, { brain, tasks, reminders, trackers, sessions });
+  }
+
+  get file() { return this.brain.file(EXECUTIVE, 'briefs.json'); }
+
+  // Only two times and what was sent today, so a damaged file means "off" and new times replace it.
+  read() {
+    let saved = null;
+    try { saved = readJson(this.file, {}); } catch { /* damaged */ }
+    const damaged = !saved || typeof saved !== 'object' || Array.isArray(saved);
+    const { morning, evening, sent } = damaged ? {} : saved;
+    const valid = value => (TIME.test(value) ? value : null);
+    return { times: { morning: valid(morning), evening: valid(evening) }, sent: { ...sent }, damaged };
+  }
+
+  times() { return this.read().times; }
+
+  setTimes({ morning, evening } = {}) {
+    const clean = value => {
+      if (value === null || value === undefined || value === '') return null;
+      if (typeof value !== 'string' || !TIME.test(value)) throw roomError('BRIEF_TIME_INVALID', 'The time of a brief looks like 08:00.');
+      return value;
+    };
+    const times = { morning: clean(morning), evening: clean(evening) };
+    writeJsonAtomic(this.file, { ...times, sent: this.read().sent });
+    return times;
+  }
+
+  due(now) {
+    const { times, sent } = this.read();
+    const late = kind => { const [h, m] = times[kind].split(':'); return now - new Date(now).setHours(h, m, 0, 0); };
+    return ['evening', 'morning'].find(kind => times[kind] && sent[kind] !== dayOf(now) && late(kind) >= 0 && late(kind) <= WINDOW_MS) ?? null;
+  }
+
+  sent(kind, now) {
+    const { times, sent } = this.read();
+    writeJsonAtomic(this.file, { ...times, sent: { ...sent, [kind]: dayOf(now) } });
+  }
+
+  // The reminders and tasks of every active path. A file that cannot be read is named in `problems` and skipped.
+  collect() {
+    const all = this.brain.list();
+    const paths = all.filter(p => !p.archived).map(p => ({ ...p, full: fullName(p, all) }));
+    const names = new Map([[EXECUTIVE, 'Executive'], ...paths.map(p => [p.id, p.full])]);
+    const problems = [];
+    const read = work => {
+      try {
+        return work();
+      } catch (error) {
+        problems.push(error.message);
+        return [];
+      }
+    };
+    const reminders = read(() => this.reminders.list()).filter(r => names.has(r.path)).map(r => ({ ...r, pathName: names.get(r.path) }));
+    const tasks = paths.flatMap(p => read(() => this.tasks.list(p.id)).map(t => ({ ...t, path: p.id, pathName: p.full })));
+    return { paths, reminders, tasks, problems, read };
+  }
+
+  today(now) {
+    const { reminders, tasks, problems } = this.collect();
+    const { times, damaged } = this.read();
+    if (damaged) problems.push('executive/briefs.json in the brain folder is damaged, so briefs are off. Set their times again.');
+    const soon = r => Date.parse(r.at) <= now + WEEK_MS;
+    const open = reminders.filter(r => !r.doneAt);
+    const openTasks = tasks.filter(t => !t.doneAt);
+    return { problems, today: {
+      due: open.filter(r => r.dueSince),
+      next: open.filter(r => !r.dueSince && soon(r)).slice(0, MAX_NEXT),
+      vision: visionReminders(this.brain.settings.visionData).filter(soon).slice(0, MAX_NEXT),
+      tasks: openTasks.slice(0, MAX_TASKS).map(({ path, pathName, n, text, kind }) => ({ path, pathName, n, text, kind })),
+      moreTasks: Math.max(0, openTasks.length - MAX_TASKS),
+      briefs: times,
+    } };
+  }
+
+  // One line each. sources: every path its words came from; an AI that one of them refuses may not read the line.
+  facts(kind, now) {
+    const { paths, reminders, tasks, read } = this.collect();
+    const place = item => (item.path === EXECUTIVE ? '' : ` (${item.pathName})`);
+    const from = (...items) => [...new Set(items.flatMap(i => [i.path, ...(i.sources ?? [])]))].filter(id => id !== EXECUTIVE);
+    const fact = (text, ...items) => ({ text, sources: from(...items) });
+    if (kind === 'morning') {
+      const today = r => Date.parse(r.at) < lastMidnight(now) + 24 * 60 * 60_000;
+      const when = at => (dayOf(at) === dayOf(now) ? time(new Date(at)) : dayAndTime(at));
+      const open = reminders.filter(r => !r.doneAt);
+      const openTasks = tasks.filter(t => !t.doneAt);
+      const more = openTasks.slice(MAX_BRIEF_TASKS);
+      return [
+        ...open.filter(r => r.dueSince).map(r => fact(`Reminder, due since ${when(r.at)}: ${r.text}${place(r)}`, r)),
+        ...open.filter(r => !r.dueSince && today(r)).map(r => fact(`Reminder at ${when(r.at)}: ${r.text}${place(r)}`, r)),
+        ...visionReminders(this.brain.settings.visionData).filter(today).map(r => ({ text: `Vision reminds you at ${when(r.at)}: ${r.text}`, sources: [] })),
+        ...openTasks.slice(0, MAX_BRIEF_TASKS).map(t => fact(`${t.kind === 'bug' ? 'Bug' : 'Task'}: ${t.text}${place(t)}`, t)),
+        ...(more.length ? [fact(`And ${more.length} more open ${more.length === 1 ? 'task' : 'tasks'}.`, ...more)] : []),
+      ];
+    }
+    const isToday = at => Boolean(at) && dayOf(at) === dayOf(now);
+    const diary = paths.find(p => p.tracker === 'calories'); // these paths all share one
+    const logged = paths.filter(p => p.tracker && (p.tracker !== 'calories' || p === diary))
+      .flatMap(p => read(() => this.trackers.today(p.id, p.tracker, now)).map(e => ({ ...e, path: p.id, pathName: p.full }))).sort(byTime);
+    return [
+      ...tasks.filter(t => isToday(t.doneAt)).map(t => fact(`${t.kind === 'bug' ? 'Bug' : 'Task'} done: ${t.text}${place(t)}`, t)),
+      ...reminders.filter(r => isToday(r.lastDone)).sort((a, b) => a.lastDone.localeCompare(b.lastDone)).map(r => fact(`Reminder done: ${r.text}${place(r)}`, r)),
+      ...logged.map(e => fact(`Logged: ${e.text}${place(e)}`, e)),
+      ...read(() => this.sessions(lastMidnight(now))).map(s => ({ text: `Agent Room, ${s.stage}: ${s.title}`, sources: [] })),
+    ];
+  }
+}

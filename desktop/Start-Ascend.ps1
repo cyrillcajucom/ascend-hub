@@ -44,7 +44,7 @@ try {
     $script:quitting=$false;$script:autoOpened=$false;$script:trayHinted=$false;$script:roomClient=$null;$script:trayPolledAt=[DateTime]::MinValue
     # Hub on demand: the launcher owns the agent room (RoomHost), reads the tray remote's view from it, and stops Hub
     # after idleStopMinutes without a Hub page. Fixture runs never start a real room.
-    $script:pendingPath='';$script:roomSeenAt=$null;$script:roomHost=$null;$script:RoomView=$null;$script:hubReadyAt=$null;$script:IdleAction='none';$script:popupOpen=$false;$script:TrayChanged=$null;$script:idleMinutes=10;$script:attentionShown=$false
+    $script:pendingPath='';$script:roomSeenAt=$null;$script:roomHost=$null;$script:RoomView=$null;$script:hubReadyAt=$null;$script:IdleAction='none';$script:popupOpen=$false;$script:TrayChanged=$null;$script:idleMinutes=10;$script:attentionShown=$false;$script:noticeShown=''
     if($product -eq 'Hub' -and -not $FixtureMode){
         try{
             $hubProfile=[Ascend.Desktop.Profile]::Read($ProfilePath).hub
@@ -159,6 +159,8 @@ try {
                 $tray.Text=Get-TrayTooltip $script:RoomView ($snapshot.State -in @('ready','degraded'))
                 $needs=[bool]($script:RoomView -and $script:RoomView.needs)
                 if($needs -ne $script:attentionShown){$script:attentionShown=$needs;$tray.Icon=if($needs){$attentionIcon}else{$baseIcon}}
+                $notice=Get-NewNotice $script:RoomView $script:noticeShown
+                if($null -ne $notice){$script:noticeShown=[string]$notice.id;$tray.ShowBalloonTip(10000,'Reminder',[string]$notice.text,[Windows.Forms.ToolTipIcon]::Info)}
             }
             if($script:closeRequested -and $snapshot.State -eq 'stopped'){$window.Close()}
             if($script:quitting -and $snapshot.State -in @('stopped','failed')){$window.Close()}

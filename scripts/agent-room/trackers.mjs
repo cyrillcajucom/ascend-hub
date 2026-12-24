@@ -7,7 +7,7 @@ export const TRACKERS = ['calories', 'gym', 'weight'];
 const NEEDED = { food: ['at', 'day', 'description', 'kcal', 'source'], water: ['at', 'day', 'ml'] };
 
 const pad = n => String(n).padStart(2, '0');
-const dayOf = ms => { const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+export const dayOf = ms => { const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
 const stampOf = ms => { const d = new Date(ms); return `${dayOf(ms)}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; }; // Vision writes local times
 const number = text => Number(text.replace(',', '.'));
 const within = (value, min, max) => typeof value === 'number' && value >= min && value <= max;

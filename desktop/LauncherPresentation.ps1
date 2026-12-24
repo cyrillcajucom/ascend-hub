@@ -75,6 +75,10 @@ function Get-TrayTooltip($tray, [bool]$hubOn) {
     $tip = if ($tray -and $tray.needs) { "Ascend Hub: $($tray.needs)" } elseif ($hubOn) { 'Ascend Hub: Hub on' } else { 'Ascend Hub: Hub off' }
     $tip.Substring(0, [math]::Min(63, $tip.Length))
 }
+# The due reminder to show now, or nothing. Ids are the moments they became due, so only a newer one shows again.
+function Get-NewNotice($tray, [string]$lastId) {
+    if ($tray -and $tray.notice -and [string]::CompareOrdinal([string]$tray.notice.id, $lastId) -gt 0) { $tray.notice }
+}
 function Get-QuitPrompt([bool]$running, [bool]$roomOwned) {
     if (-not $running) { return $null }
     if ($roomOwned) { 'A session is running. Quit stops it and the agent room.' } else { 'The agent room was started elsewhere and keeps running.' }

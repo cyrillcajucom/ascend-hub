@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { defaultTask, sessionsToday, todayFor, trayView } from '../../scripts/agent-room/tray.mjs';
+import { defaultTask, sessionsEnded, sessionsToday, todayFor, trayView } from '../../scripts/agent-room/tray.mjs';
 
 const ready = { codex: { state: 'ready' }, claude: { state: 'ready' }, agy: { state: 'ready' } };
 const task = (id, patch = {}) => ({ id, title: `Task ${id}`, assignee: 'claude', description: 'd', status: 'pending', attempts: 0, commit: null, notes: '', ...patch });
@@ -61,4 +61,23 @@ test('an agent counts the sessions it took part in', () => {
 test('defaultTask names the project from the first words', () => {
   assert.deepEqual(defaultTask('Build a todo app with tags'), { template: 'feature', project: 'build-a-todo', task: 'Build a todo app with tags' });
   assert.equal(defaultTask('!!!').project, 'task');
+});
+
+test('a due reminder asks for the owner after a waiting session, with one notice for each moment', () => {
+  const due = [{ text: 'old', dueSince: '2026-10-27T09:00:00.000Z' }, { text: 'call home', dueSince: '2026-10-27T10:00:00.000Z' }, { text: 'stand up', dueSince: '2026-10-27T10:00:00.000Z' }];
+  const quiet = view({ due });
+  assert.deepEqual([quiet.needs, quiet.notice], ['Reminder: call home; stand up', { id: '2026-10-27T10:00:00.000Z', text: 'call home; stand up' }]);
+  assert.equal(view({ due, session: session({ stage: 'gate-plan', active: null }) }).needs, 'approve the plan');
+  assert.equal(view({ due: [] }).notice, null);
+  assert.equal(view({ due: [{ text: 'x'.repeat(300), dueSince: 'z' }] }).notice.text.length, 200);
+});
+
+test('sessions that ended since a moment, with their first line', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ascend-room-ended-'));
+  for (const [id, stage] of [['1-aaaaaa', 'done'], ['2-bbbbbb', 'build'], ['3-cccccc', 'stopped']]) {
+    mkdirSync(join(dir, 'sessions', id), { recursive: true });
+    writeFileSync(join(dir, 'sessions', id, 'state.json'), JSON.stringify({ id, stage, task: `Task ${id}\nmore` }));
+  }
+  assert.deepEqual(sessionsEnded(dir, Date.now() - 60_000), [{ title: 'Task 1-aaaaaa', stage: 'done' }, { title: 'Task 3-cccccc', stage: 'stopped' }]);
+  assert.deepEqual([sessionsEnded(dir, Date.now() + 60_000), sessionsEnded(join(dir, 'none'), 0)], [[], []]);
 });

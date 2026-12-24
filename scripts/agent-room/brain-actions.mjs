@@ -16,8 +16,8 @@ const refuse = why => { throw Object.assign(new Error(why), { refused: true }); 
 const reason = error => error.message.replace(/^[A-Z_]+: /, '');
 const closed = why => roomError('ACTION_CLOSED', why);
 const pieces = text => String(text).toLowerCase().match(/\p{L}+|\p{N}+/gu) ?? [];
-const time = d => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-const dayAndTime = (iso, month = 'short') => { const d = new Date(iso); return `${d.toLocaleDateString('en-GB', { weekday: month, day: 'numeric', month }).replace(',', '')}, ${time(d)}`; };
+export const time = d => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+export const dayAndTime = (iso, month = 'short') => { const d = new Date(iso); return `${d.toLocaleDateString('en-GB', { weekday: month, day: 'numeric', month }).replace(',', '')}, ${time(d)}`; };
 
 // Whether the owner said all of this. Only words of one or two plain letters, such as "to", do not count.
 function isOwn(text, said) {

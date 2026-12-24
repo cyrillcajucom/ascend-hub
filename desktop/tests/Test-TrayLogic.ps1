@@ -44,6 +44,15 @@ Assert ((Get-TrayTooltip (Tray @()) $true) -eq 'Ascend Hub: Hub on') 'on'
 Assert ((Get-TrayTooltip $null $false) -eq 'Ascend Hub: Hub off') 'off without a room'
 Assert ((Get-TrayTooltip (Tray @() ('x'*80)) $false).Length -eq 63) 'capped at 63'
 
+# A due reminder shows once; an older one that is still open does not come back after the newest is done.
+$notice={param($id) [pscustomobject]@{notice=if($id){[pscustomobject]@{id=$id;text='call home'}}else{$null}}}
+Assert ((Get-NewNotice (& $notice '2026-10-27T10:00:00.000Z') '').text -eq 'call home') 'a new notice'
+Assert ($null -eq (Get-NewNotice (& $notice '2026-10-27T10:00:00.000Z') '2026-10-27T10:00:00.000Z')) 'shown once'
+Assert ($null -eq (Get-NewNotice (& $notice '2026-10-27T09:00:00.000Z') '2026-10-27T10:00:00.000Z')) 'an older one stays quiet'
+Assert ($null -ne (Get-NewNotice (& $notice '2026-10-28T10:00:00.000Z') '2026-10-27T10:00:00.000Z')) 'the next day shows again'
+Assert ($null -eq (Get-NewNotice (& $notice $null) '')) 'nothing due'
+Assert ($null -eq (Get-NewNotice $null '')) 'no room'
+
 # Quit asks first only when a session runs, and says what happens to the room.
 Assert ($null -eq (Get-QuitPrompt $false $true)) 'nothing running'
 Assert ((Get-QuitPrompt $true $true) -eq 'A session is running. Quit stops it and the agent room.') 'owned room'

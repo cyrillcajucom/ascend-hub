@@ -1,4 +1,4 @@
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJson } from './store.mjs';
 import { AGENT_COLORS, AGENT_NAMES, graphicFor, roomScene, tvStatus } from './tv-words.mjs';
@@ -29,7 +29,27 @@ export function sessionsToday(dataDir, nowMs) {
   return readdirSync(root).filter(id => SESSION_ID.test(id)).sort().reverse()
     .map(id => readJson(join(root, id, 'state.json')))
     .filter(s => s && Date.parse(s.createdAt) >= midnight)
-    .map(s => ({ id: s.id, mode: s.mode ?? 'build', stage: s.stage, title: String(s.task ?? '').split('\n')[0].slice(0, 80), createdAt: s.createdAt, roles: s.roles ?? null }));
+    .map(s => ({ id: s.id, mode: s.mode ?? 'build', stage: s.stage, title: titleOf(s), createdAt: s.createdAt, roles: s.roles ?? null }));
+}
+
+// Sessions that ended since this moment, oldest first. A session's file is written for the last time when it ends.
+export function sessionsEnded(dataDir, sinceMs) {
+  const root = join(dataDir, 'sessions');
+  if (!existsSync(root)) return [];
+  return readdirSync(root).filter(id => SESSION_ID.test(id)).sort().map(id => join(root, id, 'state.json'))
+    .filter(file => existsSync(file) && statSync(file).mtimeMs >= sinceMs).map(file => readJson(file))
+    .filter(s => TERMINAL.has(s?.stage)).map(s => ({ title: titleOf(s), stage: s.stage }));
+}
+
+const titleOf = state => String(state.task ?? '').split('\n')[0].slice(0, 80);
+
+// What a session waits for the owner to do, or null.
+export const needsOwner = session => roomScene(session, null).gate?.line ?? null;
+
+// The newest due reminders as one notice. The launcher shows each id once; a repeating reminder is due at a new time.
+function noticeOf(due) {
+  const id = due.map(r => r.dueSince).sort().at(-1);
+  return id ? { id, text: due.filter(r => r.dueSince === id).map(r => r.text).join('; ').slice(0, 200) } : null;
 }
 
 // An agent takes part in a build when it holds a role, and in every debate.
@@ -44,7 +64,9 @@ export function defaultTask(text) {
   return { template: 'feature', project: project || 'task', task: text };
 }
 
-export function trayView({ agents, session, sessions, probedAt, lastViewerAt, nowMs, buildsRoot }) {
+// due: the Desk's reminders that are due.
+export function trayView({ agents, session, sessions, probedAt, lastViewerAt, nowMs, buildsRoot, due = [] }) {
+  const notice = noticeOf(due);
   const scene = roomScene(session, null);
   const debate = session?.mode === 'debate';
   const stale = probedAt > 0 && nowMs - probedAt > PROBE_TTL_MS;
@@ -62,7 +84,7 @@ export function trayView({ agents, session, sessions, probedAt, lastViewerAt, no
   });
   const lead = (tvs.find(t => t.bug === 'WAIT') ?? tvs.find(t => t.bug === 'LIVE'))?.id ?? null;
   return {
-    tvs, lead, running: Boolean(session && !TERMINAL.has(session.stage)), needs: scene.gate?.line ?? null, lastViewerAt, buildsRoot,
+    tvs, lead, running: Boolean(session && !TERMINAL.has(session.stage)), needs: needsOwner(session) ?? (notice && `Reminder: ${notice.text}`), notice, lastViewerAt, buildsRoot,
     today: Object.fromEntries(IDS.map(id => [id, todayFor(id, sessions, nowMs)])),
   };
 }

@@ -8,7 +8,8 @@ import { buildInvocation, defaultSettings, mergeSettings, runTurn as realRunTurn
 import { DeskActions } from './brain-actions.mjs';
 import { DeskChat } from './brain-chat.mjs';
 import { deskRoute } from './brain-routes.mjs';
-import { Brain } from './brain.mjs';
+import { Brain, EXECUTIVE } from './brain.mjs';
+import { Briefs } from './briefs.mjs';
 import { connectorList } from './connectors.mjs';
 import { AGENT_IDS } from './parse.mjs';
 import { listDebateFolders, listRepos, resolveRepo, roomDataDir, roomError } from './paths.mjs';
@@ -28,7 +29,7 @@ import { readJson, readJsonLines, writeJsonAtomic } from './store.mjs';
 import { Tasks } from './tasks.mjs';
 import { ensureRoomToken } from './token.mjs';
 import { Trackers } from './trackers.mjs';
-import { PROBE_TTL_MS, defaultTask, sessionsToday, trayView } from './tray.mjs';
+import { PROBE_TTL_MS, defaultTask, needsOwner, sessionsEnded, sessionsToday, trayView } from './tray.mjs';
 
 const MAX_BODY = 64 * 1024;
 // Starting a session may carry attachments: 12 MB of files, base64-encoded.
@@ -176,7 +177,8 @@ function readSession(dataDir, id) {
 }
 
 const STATUS_FOR = { SKILL_SCAN: 409, SKILL_EXISTS: 409, BODY_TOO_LARGE: 413, PROJECT_EXISTS: 409, SKILL_PICK: 409, SKILL_FETCH_FAILED: 502, GITHUB_FAILED: 502, REVIEW_POSTED: 409,
-  PATH_UNKNOWN: 404, ACTION_UNKNOWN: 404, PATH_ARCHIVED: 409, PATH_BUSY: 409, NOTES_CHANGED: 409, PATH_NOT_ARCHIVED: 409, PATH_HAS_CHILDREN: 409, NOTE_GONE: 409, NOTHING_TO_RETRY: 409, ACTION_CLOSED: 409 };
+  PATH_UNKNOWN: 404, ACTION_UNKNOWN: 404, PATH_ARCHIVED: 409, PATH_BUSY: 409, NOTES_CHANGED: 409, PATH_NOT_ARCHIVED: 409, PATH_HAS_CHILDREN: 409, NOTE_GONE: 409, NOTHING_TO_RETRY: 409, ACTION_CLOSED: 409,
+  TASK_UNKNOWN: 404, REMINDER_UNKNOWN: 404, ENTRY_UNKNOWN: 404, PATH_FIXED: 409, TRACKER_UNAVAILABLE: 409, TASKS_UNREADABLE: 409, REMINDERS_UNREADABLE: 409 };
 
 // ASCEND_ROOM_IDLE_MS: how long the room waits without requests before it exits; 0 never exits.
 export function idleFromEnv(env) {
@@ -184,7 +186,7 @@ export function idleFromEnv(env) {
   return env.ASCEND_ROOM_IDLE_MS !== undefined && Number.isFinite(value) && value >= 0 ? value : 30 * 60_000;
 }
 
-export async function startRoomServer({ dataDir, settings, runTurn = realRunTurn, probe, fetchImpl = globalThis.fetch, port = 5181, idleMs = 30 * 60_000, probeTtlMs = PROBE_TTL_MS, queueMs = 15_000, replyMs = 10_000, token = randomBytes(32).toString('hex') }) {
+export async function startRoomServer({ dataDir, settings, runTurn = realRunTurn, probe, fetchImpl = globalThis.fetch, port = 5181, idleMs = 30 * 60_000, probeTtlMs = PROBE_TTL_MS, queueMs = 15_000, tickMs = 15_000, replyMs = 10_000, now = Date.now, token = randomBytes(32).toString('hex') }) {
   // The readiness probe is a real turn, so it also refreshes Claude's quota before any session runs.
   const probeOne = probe ?? (id => probeAgent(id, settings, runTurn, event => {
     const value = id === 'claude' ? claudeQuota(event) : null;
@@ -240,9 +242,14 @@ export async function startRoomServer({ dataDir, settings, runTurn = realRunTurn
   const room = {
     start: body => { queue.add(body, 'desk'); runQueue(); },
     folders: () => listDebateFolders(settings),
-    status: () => `${busy() ? `It is working on "${String(session.state.task).split('\n')[0].slice(0, 80)}".` : 'It is idle.'}${queue.items.length ? ` ${queue.items.length} waiting in its queue.` : ''}`,
+    now: () => ({ session: busy() ? { title: String(session.state.task).split('\n')[0].slice(0, 80), stage: session.state.stage, needs: needsOwner(session.view()) } : null, queued: queue.items.length }),
+    status: () => {
+      const { session: running, queued } = room.now();
+      return `${running ? `It is working on "${running.title}"${running.needs ? ` and waits for the owner: ${running.needs}` : ''}.` : 'It is idle.'}${queued ? ` ${queued} waiting in its queue.` : ''}`;
+    },
   };
-  const desk = new DeskChat({ brain, settings, actions: new DeskActions({ brain, tasks, reminders, trackers, room }), runTurn, onQuota: recordQuota, stateOf: agent => agents[agent].state, quotaOf: agent => {
+  const briefs = new Briefs({ brain, tasks, reminders, trackers, sessions: since => sessionsEnded(dataDir, since) });
+  const desk = new DeskChat({ brain, settings, now, actions: new DeskActions({ brain, tasks, reminders, trackers, room }), runTurn, onQuota: recordQuota, stateOf: agent => agents[agent].state, quotaOf: agent => {
     if (agent === 'codex') refreshCodexQuota();
     return quota[agent];
   } });
@@ -262,6 +269,28 @@ export async function startRoomServer({ dataDir, settings, runTurn = realRunTurn
       queue.fail(item, error.message);
     }
   };
+  // The Desk's clock: due reminders, then the two briefs. One that cannot work must not stop the other, and says so once.
+  const warned = {};
+  const attempt = (name, work) => {
+    try {
+      work();
+      warned[name] = null;
+    } catch (error) {
+      if (warned[name] !== error.message) console.warn(`${name} skipped: ${error.message}`);
+      warned[name] = error.message;
+    }
+  };
+  const tick = () => {
+    attempt('Reminders', () => { for (const r of reminders.tick(now())) phonePush(settings.notify, `Reminder: ${r.text}`, fetchImpl); });
+    attempt('Briefs', () => {
+      const kind = briefs.due(now());
+      if (!kind || desk.thinking(EXECUTIVE)) return;
+      briefs.sent(kind, now()); // first, so a chat that cannot be written does not bring it back every few seconds
+      desk.brief(kind, briefs.facts(kind, now()));
+    });
+  };
+  const dueReminders = () => { try { return reminders.due(); } catch { return []; } };
+  const awaited = () => { try { return reminders.list().some(r => !r.doneAt) || Object.values(briefs.times()).some(Boolean); } catch { return false; } };
   // gh can be slow to answer the first time, so a token once found is kept; until then each fetch asks again.
   let ghAuth = null;
   const githubToken = () => (ghAuth ??= ghToken(settings.gh));
@@ -285,15 +314,15 @@ export async function startRoomServer({ dataDir, settings, runTurn = realRunTurn
     try {
       const route = `${req.method} ${new URL(req.url, 'http://room').pathname}`;
       const body = req.method === 'POST' ? await readBody(req, route === 'POST /sessions' ? MAX_START_BODY : MAX_BODY) : null;
-      const answer = deskRoute({ brain, desk, settings }, req.method, new URL(req.url, 'http://room').pathname, body);
+      const answer = deskRoute({ brain, desk, settings, tasks, reminders, trackers, briefs, agentRoom: room.now(), quota, now: now() }, req.method, new URL(req.url, 'http://room').pathname, body);
       if (answer) return send(answer.status, answer.body);
       // The launcher's tray remote: never probes unless asked to refresh readiness that has gone stale.
       if (route === 'GET /tray') {
         const refresh = new URL(req.url, 'http://room').searchParams.get('refresh') === '1';
         // Started, not awaited: probes are real CLI turns, and the tray must answer at once (its TVs show "checking").
         if (refresh && Date.now() - probedAt > probeTtlMs && !busy()) void refreshProbes();
-        const now = Date.now();
-        return send(200, trayView({ agents, session: session?.view() ?? null, sessions: sessionsToday(dataDir, now), probedAt, lastViewerAt, nowMs: now, buildsRoot: settings.buildsRoot }));
+        const nowMs = Date.now();
+        return send(200, trayView({ agents, session: session?.view() ?? null, sessions: sessionsToday(dataDir, nowMs), probedAt, lastViewerAt, nowMs, buildsRoot: settings.buildsRoot, due: dueReminders() }));
       }
       if (route === 'POST /viewer') return send(200, { ok: true });
       if (route === 'POST /tray/task') {
@@ -466,6 +495,8 @@ export async function startRoomServer({ dataDir, settings, runTurn = realRunTurn
   refreshProbes();
   const queueTimer = setInterval(runQueue, queueMs);
   queueTimer.unref();
+  const deskTimer = setInterval(tick, tickMs);
+  deskTimer.unref();
   // The Monday scorecard push; a failure is only logged, it must never take the room down.
   const weeklyTimer = setInterval(() => {
     try { sendWeekly(dataDir, settings, fetchImpl); } catch (error) { console.warn(`Weekly scorecard skipped: ${error.message}`); }
@@ -488,15 +519,16 @@ export async function startRoomServer({ dataDir, settings, runTurn = realRunTurn
     closed = true;
     clearInterval(idleTimer);
     clearInterval(queueTimer);
+    clearInterval(deskTimer);
     clearInterval(weeklyTimer);
     replies?.stop();
     desk.close();
     rmSync(infoFile, { force: true });
     await new Promise(resolveClose => server.close(resolveClose));
   };
-  // Queued or scheduled work keeps the room up, or nothing would start it.
+  // Queued or scheduled work, an open reminder and a brief keep the room up, or nothing would start them.
   // idleMs 0: never idle out (the desktop launcher owns the room and would only start it again).
-  const idleTimer = idleMs > 0 ? setInterval(() => { if (!busy() && !desk.busy && !queue.waiting && Date.now() - lastRequest > idleMs) void close(); }, 60_000) : null;
+  const idleTimer = idleMs > 0 ? setInterval(() => { if (!busy() && !desk.busy && !queue.waiting && Date.now() - lastRequest > idleMs && !awaited()) void close(); }, Math.min(idleMs, 60_000)) : null;
   idleTimer?.unref();
 
   return { port: actualPort, token, close, getSession: () => session, pollReplies: () => replies?.poll() };

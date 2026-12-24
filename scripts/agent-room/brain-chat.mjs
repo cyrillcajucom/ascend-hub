@@ -3,7 +3,7 @@ import { mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildInvocation, runTurn as realRunTurn } from './agents.mjs';
-import { consultPrompt, deskPrompt, DESK_NAMES, MAX_MESSAGE, parseReply } from './brain-prompt.mjs';
+import { briefPrompt, consultPrompt, deskPrompt, DESK_NAMES, MAX_MESSAGE, parseReply } from './brain-prompt.mjs';
 import { EXECUTIVE, fullName } from './brain.mjs';
 import { errorText, RATE_LIMITED, shellCommands } from './events.mjs';
 import { dangerousCommand } from './guard.mjs';
@@ -14,6 +14,8 @@ import { claudeQuota, retryTime } from './quota.mjs';
 const MAX_RUNNING = 2;
 const STRONGER = 'asked for a stronger model';
 const STILL_WORKS = 'Reminders, Today and short entries such as "task …" still work.';
+const BRIEFS = { morning: ['Your day:', 'Nothing is planned for today.'], evening: ['Today:', 'Nothing was finished or logged today.'] };
+const MAX_COMMENT = 600;
 const clock = ms => new Date(ms).toTimeString().slice(0, 5);
 
 // Chats with the Desk's paths. A message is saved first. A short entry is carried out at once, without any AI; everything
@@ -115,6 +117,31 @@ export class DeskChat {
     this.brain.append(id, answer ? { from: agent, text: answer, level: 'normal', auto: false, model: choice.model, ...(sources.length ? { sources } : {}), ms: Date.now() - started }
       : { from: 'hub', text: `${DESK_NAMES[agent]} could not answer: ${result.why ?? 'gave no answer'}.` });
     this.brain.save(`desk: ${id}`);
+  }
+
+  // Posts one of the two daily briefs: Hub's own list at once, then a line from Claude on the part Claude may read.
+  // facts: see Briefs. False when the Executive is still answering.
+  brief(kind, facts) {
+    if (this.turns.has(EXECUTIVE)) return false;
+    const [title, nothing] = BRIEFS[kind];
+    this.brain.append(EXECUTIVE, { from: 'hub', brief: kind, text: facts.length ? `${title}\n${facts.map(f => `- ${f.text}`).join('\n')}` : nothing });
+    this.brain.save(`desk: ${EXECUTIVE}`);
+    const allowedBy = this.brain.allowedBy();
+    const open = facts.filter(f => f.sources.every(id => allowedBy.get(id)?.includes('claude')));
+    if (open.length) this.start(EXECUTIVE, turn => this.comment(kind, open, facts.length - open.length, turn));
+    return true;
+  }
+
+  // Nothing is added when Claude cannot answer: the list stands on its own.
+  async comment(kind, facts, hidden, turn) {
+    const started = Date.now();
+    const choice = this.settings.models.quick.claude;
+    turn.agent = 'claude';
+    const { text } = await this.runAgent('claude', choice, { prompt: briefPrompt({ kind, facts: facts.map(f => f.text), hidden, now: new Date(this.now()) }), repo: null, signal: turn.controller.signal });
+    if (!text?.trim() || turn.controller.signal.aborted) return;
+    const sources = [...new Set(facts.flatMap(f => f.sources))];
+    this.brain.append(EXECUTIVE, { from: 'claude', text: text.trim().slice(0, MAX_COMMENT), level: 'quick', auto: true, model: choice.model, ...(sources.length ? { sources } : {}), ms: Date.now() - started });
+    this.brain.save(`desk: ${EXECUTIVE}`);
   }
 
   // Why the Executive is silent. Only Claude answers there.

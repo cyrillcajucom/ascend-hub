@@ -57,11 +57,20 @@ export class Reminders {
     return reminder;
   }
 
+  // The ones the owner has to answer now. An archived path rests, and so do its reminders.
+  due() {
+    const open = this.list().filter(r => !r.doneAt && r.dueSince);
+    const archived = open.length ? this.archived() : null;
+    return open.filter(r => !archived.has(r.path));
+  }
+
+  archived() { return new Set(this.brain.list().filter(p => p.archived).map(p => p.id)); }
+
   // The ones that became due just now. Times missed while the PC was off count once, as the latest of them.
   tick(now) {
     const items = this.read();
     if (!items.some(r => !r.doneAt && Date.parse(r.at) <= now)) return [];
-    const archived = new Set(this.brain.list().filter(p => p.archived).map(p => p.id));
+    const archived = this.archived();
     const due = [];
     for (const r of items) {
       if (r.doneAt || Date.parse(r.at) > now || archived.has(r.path)) continue;

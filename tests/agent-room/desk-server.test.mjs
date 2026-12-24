@@ -1,14 +1,19 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { startRoomServer } from '../../scripts/agent-room/server.mjs';
+import { readJson } from '../../scripts/agent-room/store.mjs';
 import { fakeRunTurn, json, tempRoom, testSettings } from './helpers.mjs';
 
 // The room closes with the test, so a failing one ends instead of hanging.
-async function boot(t, { respond = () => ({ text: 'ok' }), temp = tempRoom(), ...options } = {}) {
-  const settings = testSettings(temp.buildsRoot);
-  const room = await startRoomServer({ dataDir: temp.dataDir, settings, runTurn: fakeRunTurn(respond), probe: async () => ({ state: 'ready' }), port: 0, ...options });
+async function boot(t, { respond = () => ({ text: 'ok' }), temp = tempRoom(), notify = null, ...options } = {}) {
+  const settings = { ...testSettings(temp.buildsRoot), notify };
+  const pushes = [];
+  let ahead = 0;
+  const clock = { add: ms => { ahead += ms; } };
+  const room = await startRoomServer({ dataDir: temp.dataDir, settings, runTurn: fakeRunTurn(respond), probe: async () => ({ state: 'ready' }), port: 0, tickMs: 20,
+    now: () => Date.now() + ahead, fetchImpl: async (_url, init) => { pushes.push(init); return { ok: true }; }, ...options });
   t.after(() => room.close());
   const call = async (method, path, body, token = room.token) => {
     const res = await fetch(`http://127.0.0.1:${room.port}${path}`, { method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -23,12 +28,24 @@ async function boot(t, { respond = () => ({ text: 'ok' }), temp = tempRoom(), ..
     }
     throw new Error('still thinking');
   };
-  return { room, call, make, answered, temp, settings };
+  return { room, call, make, answered, temp, settings, clock, pushes };
+}
+
+async function until(want) {
+  for (let i = 0; i < 200; i++) {
+    if (await want()) return;
+    await new Promise(r => setTimeout(r, 10));
+  }
+  throw new Error('it never happened');
 }
 
 test('a new machine has an empty Desk, and looking at it creates nothing', async t => {
   const { call, settings } = await boot(t);
-  assert.deepEqual(await call('GET', '/desk'), { status: 200, body: { paths: [], folders: [] } });
+  const none = { waiting: 0, thinking: null, due: 0 };
+  const today = { due: [], next: [], vision: [], tasks: [], moreTasks: 0, briefs: { morning: null, evening: null }, room: { session: null, queued: 0 }, quota: { claude: null, codex: null, agy: null } };
+  assert.deepEqual(await call('GET', '/desk'), { status: 200, body: { paths: [], folders: [], executive: none, today, problems: [] } });
+  const { body } = await call('GET', '/desk/paths/executive');
+  assert.deepEqual([body.path.name, body.messages, body.tasks, body.reminders, body.tracker, body.problems], ['Executive', [], [], [], null, []]);
   assert.equal(existsSync(settings.brainRoot), false);
 });
 
@@ -129,4 +146,121 @@ test('project folders to choose from are the allowed ones', async t => {
   const work = await make({ name: 'Work' });
   assert.equal((await call('POST', `/desk/paths/${work.id}`, { repo: site })).body.path.repo, site);
   assert.equal((await call('POST', `/desk/paths/${work.id}`, { repo: temp.dataDir })).body.error, 'FOLDER_NOT_ALLOWED');
+});
+
+test('a reminder set in Tasks reaches the Executive, the tray and the phone on time, once', async t => {
+  const { call, make, answered, clock, pushes } = await boot(t, { notify: { ntfy: 'https://ntfy.example/x' } });
+  const tasks = await make({ name: 'Tasks' });
+  await call('POST', `/desk/paths/${tasks.id}/chat`, { text: 'remind me in 20 minutes to submit the log' });
+  await answered(tasks.id);
+  clock.add(21 * 60_000);
+  await until(async () => (await call('GET', '/desk')).body.today.due.length === 1);
+  const { body } = await call('GET', '/desk');
+  assert.deepEqual([body.today.due[0].text, body.today.due[0].pathName, body.paths[0].due, body.executive.due], ['submit the log', 'Tasks', 1, 0]);
+  const tray = (await call('GET', '/tray')).body;
+  assert.deepEqual([tray.needs, tray.notice.text], ['Reminder: submit the log', 'submit the log']);
+  await new Promise(r => setTimeout(r, 60));
+  assert.deepEqual(pushes.map(p => p.body), ['Reminder: submit the log']);
+  const { due } = (await call('GET', '/desk/due')).body;
+  assert.deepEqual([due.length, Object.keys(due[0]).sort()], [1, ['at', 'dueSince', 'id', 'text']]);
+  assert.equal((await call('GET', '/desk/due', undefined, 'wrong')).status, 401);
+  const [reminder] = (await call('GET', `/desk/paths/${tasks.id}`)).body.reminders;
+  assert.deepEqual((await call('POST', `/desk/paths/${tasks.id}/items`, { list: 'reminders', ref: reminder.id, do: 'done', dueSince: reminder.dueSince })).body, { ok: true });
+  assert.deepEqual([(await call('GET', '/desk/due')).body.due, (await call('GET', '/tray')).body.needs], [[], null]);
+});
+
+test('tasks, reminders and entries are ticked off and removed by their own path only', async t => {
+  const { call, make } = await boot(t);
+  const a = await make({ name: 'A' });
+  const b = await make({ name: 'B' });
+  const say = text => call('POST', `/desk/paths/${a.id}/chat`, { text });
+  const item = (body, id = a.id) => call('POST', `/desk/paths/${id}/items`, body);
+  const view = async () => (await call('GET', `/desk/paths/${a.id}`)).body;
+  await call('POST', `/desk/paths/${a.id}`, { tracker: 'weight' });
+  for (const text of ['task one', 'remind me tomorrow at 9 to call', 'weight 70']) await say(text);
+  const { tasks, reminders, tracker } = await view();
+  assert.deepEqual([tasks[0].text, reminders[0].text, tracker.kind, tracker.today[0].text, tracker.recent.length, tracker.problem], ['one', 'call', 'weight', '70 kg', 1, null]);
+  assert.equal((await item({ list: 'tasks', ref: 1, do: 'done' })).status, 200);
+  assert.ok((await view()).tasks[0].doneAt);
+  await item({ list: 'tasks', ref: 1, do: 'open' });
+  assert.equal((await view()).tasks[0].doneAt, null);
+  const entry = tracker.today[0].ref;
+  assert.deepEqual((await Promise.all([
+    item({ list: 'tasks', ref: 9, do: 'done' }), item({ list: 'reminders', ref: reminders[0].id, do: 'remove' }, b.id), item({ list: 'tracker', ref: entry, do: 'remove' }, b.id),
+    item({ list: 'files', ref: 1, do: 'remove' }), item({ list: 'tasks', ref: 1, do: 'burn' }), item({ list: 'reminders', ref: reminders[0].id, do: 'open' }), item({ list: 'tracker', ref: entry, do: 'done' }), item({}),
+  ])).map(r => r.status), [404, 404, 404, 400, 400, 400, 400, 400]);
+  for (const body of [{ list: 'tasks', ref: 1 }, { list: 'reminders', ref: reminders[0].id }, { list: 'tracker', ref: entry }]) assert.equal((await item({ ...body, do: 'remove' })).status, 200);
+  const empty = await view();
+  assert.deepEqual([empty.tasks, empty.reminders, empty.tracker.today], [[], [], []]);
+});
+
+test('the Executive cannot be changed or deleted', async t => {
+  const { call } = await boot(t);
+  assert.deepEqual([(await call('POST', '/desk/paths/executive', { name: 'Boss' })).status, (await call('POST', '/desk/paths/executive/delete', { name: 'Executive' })).status], [409, 409]);
+});
+
+test('damaged lists are named and never stop the Desk or the room', async t => {
+  const { call, make, settings } = await boot(t);
+  const work = await make({ name: 'Work' });
+  writeFileSync(join(settings.brainRoot, 'reminders.json'), '{oops');
+  writeFileSync(join(settings.brainRoot, 'paths', work.id, 'tasks.json'), '[]');
+  const list = await call('GET', '/desk');
+  const one = await call('GET', `/desk/paths/${work.id}`);
+  assert.deepEqual([list.status, one.status, (await call('GET', '/status')).status, (await call('GET', '/tray')).status], [200, 200, 200, 200]);
+  for (const { body } of [list, one]) assert.match(body.problems.join(' '), /reminders\.json[\s\S]*tasks\.json|tasks\.json[\s\S]*reminders\.json/);
+  assert.equal((await call('POST', `/desk/paths/${work.id}/chat`, { text: 'hi' })).status, 202);
+  assert.equal((await call('GET', '/desk/due')).status, 409);
+  assert.equal((await call('POST', `/desk/paths/${work.id}`, { archived: true })).status, 200);
+});
+
+test('deleting a path drops its reminders, and Vision\'s own ones are shown', async t => {
+  const { call, make, settings } = await boot(t);
+  const work = await make({ name: 'Work' });
+  await call('POST', `/desk/paths/${work.id}/chat`, { text: 'remind me tomorrow at 9 to call' });
+  assert.equal((await call('GET', '/desk')).body.today.next.length, 1);
+  await call('POST', `/desk/paths/${work.id}`, { archived: true });
+  assert.equal((await call('GET', '/desk')).body.today.next.length, 0);
+  await call('POST', `/desk/paths/${work.id}/delete`, { name: 'Work' });
+  assert.deepEqual(readJson(join(settings.brainRoot, 'reminders.json')), []);
+  const at = new Date(Date.now() + 60 * 60_000).toISOString();
+  mkdirSync(settings.visionData, { recursive: true });
+  writeFileSync(join(settings.visionData, 'promises.json'), JSON.stringify([{ what: 'send the slides', next: at, status: 'open' }]));
+  assert.deepEqual((await call('GET', '/desk')).body.today.vision, [{ text: 'send the slides', at }]);
+});
+
+test('a brief comes by itself at its time, once', async t => {
+  const { call, clock } = await boot(t, { respond: () => ({ text: 'Rest well.' }) });
+  const nine = new Date(); nine.setDate(nine.getDate() + 1); nine.setHours(9, 0, 0, 0);
+  clock.add(nine.getTime() - Date.now());
+  assert.equal((await call('POST', '/desk/briefs', { morning: '9am', evening: null })).status, 400);
+  assert.deepEqual((await call('POST', '/desk/briefs', { morning: '08:30', evening: null })).body, { briefs: { morning: '08:30', evening: null } });
+  const messages = async () => (await call('GET', '/desk/paths/executive')).body.messages;
+  await until(async () => (await messages()).length);
+  await new Promise(r => setTimeout(r, 80));
+  assert.deepEqual((await messages()).map(m => m.text), ['Nothing is planned for today.']);
+});
+
+test('an open reminder or a brief time keeps the room up; without them it closes itself', async t => {
+  const alive = async room => { await new Promise(r => setTimeout(r, 200)); return fetch(`http://127.0.0.1:${room.port}/`).then(() => true, () => false); };
+  const [quiet, reminded, briefed] = await Promise.all([1, 2, 3].map(() => boot(t, { idleMs: 60 })));
+  await Promise.all([reminded.call('POST', '/desk/paths/executive/chat', { text: 'remind me tomorrow at 9 to call' }), briefed.call('POST', '/desk/briefs', { morning: '08:00', evening: null })]);
+  assert.deepEqual(await Promise.all([quiet, reminded, briefed].map(b => alive(b.room))), [false, true, true]);
+});
+
+test('a debate from the Executive starts in the Agent Room after the click', async t => {
+  const temp = tempRoom();
+  mkdirSync(join(temp.buildsRoot, 'site'), { recursive: true });
+  const gate = Promise.withResolvers();
+  const { call, answered } = await boot(t, { temp, respond: async ({ stage }) => {
+    if (stage) { await gate.promise; return { text: 'An answer.' }; }
+    return { text: json({ actions: [{ type: 'start', mode: 'debate', text: 'Which database?' }] }) };
+  } });
+  await until(async () => Object.values((await call('GET', '/status')).body.agents).every(a => a.state === 'ready'));
+  await call('POST', '/desk/paths/executive/chat', { text: 'Let them debate which database fits' });
+  const message = (await answered('executive')).messages.at(-1);
+  assert.equal((await call('GET', '/desk')).body.executive.waiting, 1);
+  assert.equal((await call('POST', '/desk/paths/executive/act', { message: message.id, n: 1, do: 'accept' })).status, 200);
+  assert.deepEqual((await call('GET', '/desk')).body.today.room, { session: { title: 'Which database?', stage: 'opening', needs: null }, queued: 0 });
+  gate.resolve();
+  await call('POST', '/sessions/current/stop');
 });
