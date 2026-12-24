@@ -9,12 +9,13 @@ import { SideSection } from "../room/room-parts";
 import { AGENT_IDS } from "../room/room-types";
 import type { DeskPath, Notes, OpenPath, PathInfo } from "./desk-types";
 import { DESK_NAMES, fullName } from "./desk-view";
+import { RemindersSection, TasksSection, TrackerSection, type ItemChange } from "./path-lists";
 
 // Notes being edited: the text, the version it started from, and the newer notes when someone else saved first.
 export type NotesDraft = { text: string; version: string; newer?: Notes };
-export type PathChange = Partial<Pick<PathInfo, "name" | "looks" | "agents" | "repo" | "archived">>;
+export type PathChange = Partial<Pick<PathInfo, "name" | "looks" | "agents" | "repo" | "tracker" | "archived">>;
 type Change = (change: PathChange) => Promise<string | null>;
-type SaveNotes = (text: string, version: string) => Promise<{ error: string | null; newer?: Notes }>;
+export type SaveNotes = (text: string, version: string) => Promise<{ error: string | null; newer?: Notes }>;
 
 const toggled = <T,>(list: T[], item: T) => (list.includes(item) ? list.filter(i => i !== item) : [...list, item]);
 
@@ -36,7 +37,7 @@ function Looks({ path, paths, change }: { path: PathInfo; paths: DeskPath[]; cha
   );
 }
 
-function NotesSection({ notes, draft, onDraft, save }: { notes: Notes; draft: NotesDraft | undefined; onDraft: (draft: NotesDraft | undefined) => void; save: SaveNotes }) {
+export function NotesSection({ notes, draft, onDraft, save }: { notes: Notes; draft: NotesDraft | undefined; onDraft: (draft: NotesDraft | undefined) => void; save: SaveNotes }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const text = draft?.text ?? notes.text;
@@ -58,7 +59,7 @@ function NotesSection({ notes, draft, onDraft, save }: { notes: Notes; draft: No
           <pre tabIndex={0} aria-label="The newer notes">{draft.newer.text || "(empty)"}</pre>
         </div>
       )}
-      <Textarea aria-label="Notes" className="desk-notes" value={text} readOnly={saving} maxLength={20_000} placeholder="What this path should always know."
+      <Textarea aria-label="Notes" className="desk-notes" value={text} readOnly={saving} maxLength={20_000} placeholder="What should always be known here."
         onChange={e => onDraft(e.target.value === notes.text && !draft?.newer ? undefined : { ...draft, text: e.target.value, version: draft?.version ?? notes.version })} />
       <div className="desk-row">
         <Button type="button" size="sm" disabled={!draft || saving} onClick={() => void submit()}>Save</Button>
@@ -80,16 +81,17 @@ function Name({ name, change }: { name: string; change: Change }) {
 }
 
 // The right column: what the open path may read, who may answer, and what it remembers.
-export function PathAbout({ open, paths, folders, draft, onDraft, change, saveNotes }: {
-  open: OpenPath; paths: DeskPath[]; folders: string[]; draft: NotesDraft | undefined; onDraft: (draft: NotesDraft | undefined) => void; change: Change; saveNotes: SaveNotes;
+export function PathAbout({ open, paths, folders, draft, onDraft, change, changeItem, saveNotes }: {
+  open: OpenPath; paths: DeskPath[]; folders: string[]; draft: NotesDraft | undefined; onDraft: (draft: NotesDraft | undefined) => void; change: Change; changeItem: (change: ItemChange) => Promise<string | null>; saveNotes: SaveNotes;
 }) {
-  const { path, readers, notes } = open;
+  const { path, readers, notes, tasks, reminders, tracker } = open;
   const [error, setError] = useState<string | null>(null);
   const run: Change = async next => {
     const failed = await change(next);
     setError(failed);
     return failed;
   };
+  const item = (next: ItemChange) => void changeItem(next).then(setError);
   const alert = error && <p role="alert" className="agent-room-error desk-about-error">{error}</p>;
   if (path.archived) {
     const parent = paths.find(p => p.id === path.parent && p.archived);
@@ -104,12 +106,16 @@ export function PathAbout({ open, paths, folders, draft, onDraft, change, saveNo
   return (
     <>
       {alert}
+      <TasksSection tasks={tasks} change={item} />
+      <RemindersSection reminders={reminders} change={item} />
+      {path.kind === "path" && <TrackerSection kind={path.tracker} tracker={tracker} choose={kind => void run({ tracker: kind })} change={item} />}
       <Looks path={path} paths={paths} change={run} />
       <SideSection title="AIs allowed to read this" value={path.agents.length === AGENT_IDS.length ? "all" : `${path.agents.length} of ${AGENT_IDS.length}`} open>
         {AGENT_IDS.map(a => (
           <label key={a} className="agent-room-check"><Checkbox checked={path.agents.includes(a)} onCheckedChange={() => void run({ agents: toggled(path.agents, a) })} /> {DESK_NAMES[a]}</label>
         ))}
         <p className="agent-room-hint">{readers.length ? `Can answer here: ${readers.map(a => DESK_NAMES[a]).join(", ")}` : "No AI is allowed by every path this one reads, so it cannot answer."}</p>
+        <p className="agent-room-hint">What you write here goes to these companies. Your privacy settings with each one decide if they may learn from it.</p>
       </SideSection>
       <NotesSection notes={notes} draft={draft} onDraft={onDraft} save={saveNotes} />
       <SideSection title="Project folder" value={path.repo?.split(/[\\/]/).at(-1) ?? "none"}>

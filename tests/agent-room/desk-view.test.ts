@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { DeskMessage, DeskPath } from "../../app/desk/desk-types";
-import { answeredBy, mapLayout, mixName, treeOf, unanswered } from "../../app/desk/desk-view";
+import type { DeskAction, DeskMessage, DeskPath } from "../../app/desk/desk-types";
+import { answeredBy, chipText, EXECUTIVE, mapLayout, mixName, needsYou, treeOf, unanswered, whenWords } from "../../app/desk/desk-view";
 
 const path = (id: string, over: Partial<DeskPath> = {}): DeskPath => ({
-  id, name: id, kind: "path", parent: null, looks: [], agents: ["codex", "claude", "agy"], repo: null, archived: false, createdAt: "", readers: [], waiting: 0, thinking: null, ...over,
+  id, name: id, kind: "path", parent: null, looks: [], agents: ["codex", "claude", "agy"], repo: null, tracker: null, archived: false, createdAt: "", readers: [], waiting: 0, due: 0, thinking: null, ...over,
 });
 const base: DeskMessage = { id: "m", at: "", from: "codex", text: "hi", level: "quick", auto: true, model: "gpt-5.6-luna" };
 
@@ -80,4 +80,58 @@ test("a mix is named after its paths, within the 40 characters a name may have",
   const long = mixName(["A rather long first path", "Second path", "Third"]);
   assert.equal(long, "A rather long first path + Second path", "no loose plus at the cut");
   assert.ok(long.length <= 40);
+});
+
+const at = (day: number, hour: number, minute = 0) => new Date(2026, 11, day, hour, minute);
+
+test("a time is said the way people say it", () => {
+  const now = at(24, 15, 30);
+  const said = (d: Date) => whenWords(d.toISOString(), now);
+  assert.equal(said(at(24, 16)), "today 16:00");
+  assert.equal(said(at(25, 9)), "tomorrow 09:00");
+  assert.equal(said(at(26, 16, 5)), "Sat 26 Dec 16:05");
+  assert.equal(said(at(21, 8)), "late, Mon 21 Dec 08:00");
+  assert.equal(said(at(24, 8)), "late, today 08:00");
+  assert.equal(said(at(24, 15, 30)), "today 15:30", "right now is not late");
+});
+
+test("every kind of action says what it did or wants to do", () => {
+  const now = at(24, 15);
+  const chip = (action: Partial<DeskAction>) => {
+    const { label, text } = chipText({ n: 1, type: "note", text: "x", state: "done", ...action }, now);
+    return `${label} ${text}`;
+  };
+  assert.equal(chip({}), "Noted: x");
+  assert.equal(chip({ type: "task" }), "Task: x");
+  assert.equal(chip({ type: "bug" }), "Bug: x");
+  assert.equal(chip({ type: "done" }), "Done: x");
+  assert.equal(chip({ type: "remind", at: at(25, 9).toISOString(), repeat: "once" }), "Reminder: x, tomorrow 09:00");
+  assert.equal(chip({ type: "remind", at: at(25, 9).toISOString(), repeat: "weekdays" }), "Reminder: x, tomorrow 09:00, then every weekday");
+  assert.equal(chip({ type: "remind", at: at(21, 8).toISOString(), repeat: "once" }), "Reminder: x, Mon 21 Dec 08:00", "an old message is not late");
+  assert.equal(chip({ type: "log", tracker: "calories", text: "rice and egg, 450 kcal", values: { what: "rice and egg", kcal: 450 }, estimate: true }), "Eaten: rice and egg, about 450 kcal (estimate)");
+  assert.equal(chip({ type: "log", tracker: "calories", text: "rice, 450 kcal", values: { what: "rice", kcal: 450 } }), "Eaten: rice, 450 kcal");
+  assert.equal(chip({ type: "log", tracker: "calories", text: "water, 500 ml", values: { ml: 500 } }), "Logged: water, 500 ml");
+  assert.equal(chip({ type: "log", tracker: "weight", text: "70 kg", values: { kg: 70 } }), "Logged: 70 kg");
+  assert.equal(chip({ type: "correct", text: "rice, 500 kcal" }), "Corrected: rice, 500 kcal");
+  assert.equal(chip({ type: "new-path", state: "waiting" }), "New path? x");
+  assert.equal(chip({ type: "new-path", state: "accepted" }), "Created the path x");
+  assert.equal(chip({ type: "ask", agent: "agy", state: "waiting" }), "Ask Gemini? x");
+  assert.equal(chip({ type: "ask", agent: "codex", state: "accepted" }), "Asked Codex: x");
+  assert.equal(chip({ type: "handoff", state: "waiting" }), "Send this message? x");
+  assert.equal(chip({ type: "handoff" }), "Sent: x");
+  assert.equal(chip({ type: "start", mode: "debate", state: "waiting" }), "Start a debate? x");
+  assert.equal(chip({ type: "start", mode: "build", state: "waiting" }), "Start a build? x");
+  assert.equal(chip({ type: "start", mode: "build", state: "accepted" }), "Build: x");
+  assert.equal(chip({ type: "start", mode: "debate", state: "undone" }), "Debate: x");
+});
+
+test("a path's number counts what is due and what waits", () => {
+  assert.equal(needsYou(path("a", { waiting: 2, due: 1 })), 3);
+});
+
+test("the Executive is never in the tree or on the map", () => {
+  const paths = [path("work"), { ...path(EXECUTIVE), kind: "executive" as const }];
+  const { mains, mixes, archived } = treeOf(paths);
+  assert.deepEqual([mains.map(m => m.path.id), mixes, archived], [["work"], [], []]);
+  assert.deepEqual(mapLayout(paths).boxes.map(b => b.id), ["work"]);
 });

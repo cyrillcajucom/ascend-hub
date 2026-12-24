@@ -1,27 +1,37 @@
 "use client";
-import { ChevronLeft, Plus, Users } from "lucide-react";
+import { ChevronLeft, ConciergeBell, Plus, Users } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/neo/button";
 import { Checkbox } from "@/components/neo/checkbox";
 import { Input } from "@/components/neo/input";
 import { NativeSelect, NativeSelectOption } from "@/components/neo/native-select";
-import type { DeskPath } from "./desk-types";
-import { colorOf, fullName, mixName, treeOf } from "./desk-view";
+import type { DeskPath, Needs } from "./desk-types";
+import { colorOf, EXECUTIVE, fullName, mixName, needsYou, treeOf } from "./desk-view";
 
 export type CreatePath = (body: { name: string; parent?: string; kind?: "mix"; looks?: string[] }) => Promise<string | null>;
+
+// A dot while an AI answers there, and how many things wait for the owner.
+function NodeState(needs: Needs) {
+  const count = needsYou(needs);
+  return (
+    <>
+      {needs.thinking && <span className="desk-node-busy" role="img" aria-label="answering" title="An AI is answering here" />}
+      {count > 0 && <span className="desk-count" title={[needs.due && `${needs.due} due`, needs.waiting && `${needs.waiting} waiting for you`].filter(Boolean).join(", ")}>{count}<span className="sr-only"> waiting for you</span></span>}
+    </>
+  );
+}
 
 function PathNode({ path, top, current, onOpen }: { path: DeskPath; top?: boolean; current: boolean; onOpen: (id: string) => void }) {
   return (
     <button type="button" className={`desk-node${top ? " is-top" : ""}`} aria-current={current ? "page" : undefined} onClick={() => onOpen(path.id)}>
       <span className="desk-dot" style={{ background: colorOf(path) }} aria-hidden="true" />
       <span className="desk-node-name">{path.name}</span>
-      {path.thinking && <span className="desk-node-busy" role="img" aria-label="answering" title="An AI is answering here" />}
-      {path.waiting > 0 && <span className="desk-count" title={`${path.waiting} waiting for you`}>{path.waiting}<span className="sr-only"> waiting for you</span></span>}
+      <NodeState {...path} />
     </button>
   );
 }
 
-function NewPath({ mains, create, onDone }: { mains: DeskPath[]; create: CreatePath; onDone: () => void }) {
+function NewPath({ mains, focus, create, onDone }: { mains: DeskPath[]; focus: boolean; create: CreatePath; onDone: () => void }) {
   const [name, setName] = useState("");
   const [parent, setParent] = useState("");
   const [saving, setSaving] = useState(false);
@@ -37,7 +47,7 @@ function NewPath({ mains, create, onDone }: { mains: DeskPath[]; create: CreateP
   };
   return (
     <form className="desk-new" onSubmit={e => { e.preventDefault(); void add(); }}>
-      <Input aria-label="Name of the new path" placeholder="Name" value={name} onChange={e => setName(e.target.value)} maxLength={40} required autoFocus />
+      <Input aria-label="Name of the new path" placeholder="Name" value={name} onChange={e => setName(e.target.value)} maxLength={40} required autoFocus={focus} />
       <div className="desk-row">
         <NativeSelect size="sm" aria-label="Where the new path goes" value={parent} onChange={e => setParent(e.target.value)}>
           <NativeSelectOption value="">as a main path</NativeSelectOption>
@@ -127,9 +137,10 @@ function Archived({ archived, paths, onOpen, restore, remove }: {
   );
 }
 
-// The left column: every path the owner made, as main paths with their sub paths. paths is null until the room has answered.
-export function PathTree({ paths, currentId, onOpen, create, restore, remove }: {
-  paths: DeskPath[] | null; currentId: string | null; onOpen: (id: string) => void; create: CreatePath;
+// The left column: the Executive, then every path the owner made, as main paths with their sub paths. paths is null until the
+// room has answered.
+export function PathTree({ paths, executive, currentId, onOpen, create, restore, remove }: {
+  paths: DeskPath[] | null; executive: Needs | null; currentId: string | null; onOpen: (id: string) => void; create: CreatePath;
   restore: (id: string) => Promise<string | null>; remove: (id: string, name: string) => Promise<string | null>;
 }) {
   const tree = treeOf(paths ?? []);
@@ -152,12 +163,17 @@ export function PathTree({ paths, currentId, onOpen, create, restore, remove }: 
         <a href="/" className="room-left-item"><ChevronLeft size={16} aria-hidden="true" /> Shelf</a>
         <a href="/room" className="room-left-item"><Users size={16} aria-hidden="true" /> Room</a>
       </div>
+      <button type="button" className="desk-node is-top desk-executive" aria-current={currentId === EXECUTIVE ? "page" : undefined} onClick={() => onOpen(EXECUTIVE)}>
+        <ConciergeBell size={16} aria-hidden="true" />
+        <span className="desk-node-name">Executive</span>
+        {executive && <NodeState {...executive} />}
+      </button>
       <div className="desk-row">
         <Button type="button" size="sm" aria-expanded={adding} disabled={empty || paths === null} onClick={() => setMode(m => m === "new" ? null : "new")}><Plus aria-hidden="true" /> New path</Button>
         <Button type="button" size="sm" variant="neutral" aria-expanded={mixing} disabled={single.length < 2} title={single.length < 2 ? "A mix needs two paths" : "One chat that reads several paths"}
           onClick={() => { setPicked([]); setMode(m => m === "mix" ? null : "mix"); }}>Mix</Button>
       </div>
-      {adding && <NewPath mains={tree.mains.map(m => m.path)} create={create} onDone={() => setMode(null)} />}
+      {adding && <NewPath mains={tree.mains.map(m => m.path)} focus={mode === "new"} create={create} onDone={() => setMode(null)} />}
       {mixing && <NewMix picked={single.filter(p => picked.includes(p.id))} create={create} onDone={() => setMode(null)} />}
       <div className="desk-scroll">
         <ul className="desk-tree">

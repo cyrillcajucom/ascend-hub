@@ -1,5 +1,8 @@
 import type { AgentId } from "../room/room-types";
-import type { DeskMessage, DeskPath, Thinking } from "./desk-types";
+import type { DeskAction, DeskMessage, DeskPath, Needs, Repeat, Thinking } from "./desk-types";
+
+// The assistant at the top of the Desk: a chat of its own, never a path. The same id as in scripts/agent-room/brain.mjs.
+export const EXECUTIVE = "executive";
 
 // The Desk names the models people know; the Agent Room calls agy by its CLI's name, Antigravity.
 export const DESK_NAMES: Record<AgentId, string> = { codex: "Codex", claude: "Claude", agy: "Gemini" };
@@ -44,6 +47,35 @@ export function answeredBy(message: DeskMessage): string {
 export function unanswered(messages: DeskMessage[], thinking: Thinking | null): boolean {
   const last = messages.at(-1);
   return !thinking && Boolean(last && (last.from === "you" || last.failed));
+}
+
+export const needsYou = ({ waiting, due }: Pick<Needs, "waiting" | "due">) => waiting + due;
+
+const two = (n: number) => String(n).padStart(2, "0");
+// "today 16:00", "tomorrow 09:00", "Fri 25 Dec 16:00", and "late, Mon 21 Dec 08:00" once it has passed.
+export const whenWords = (iso: string, now: Date) => `${new Date(iso) < now ? "late, " : ""}${dayWords(iso, now)}`;
+export function dayWords(iso: string, now: Date): string {
+  const at = new Date(iso);
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  const day = at.toDateString() === now.toDateString() ? "today" : at.toDateString() === tomorrow.toDateString() ? "tomorrow"
+    : at.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" }).replace(",", "");
+  return `${day} ${two(at.getHours())}:${two(at.getMinutes())}`;
+}
+
+export const REPEATS: Record<Repeat, string> = { once: "", daily: "every day", weekdays: "every weekday", weekly: "every week" };
+const LABELS: Record<string, string> = { note: "Noted:", task: "Task:", bug: "Bug:", done: "Done:", log: "Logged:", correct: "Corrected:" };
+
+// What one action of an answer did, or wants to do after a click.
+export function chipText(action: DeskAction, now = new Date()): { label: string; text: string } {
+  const { type, text, state, at, repeat, values, agent, mode } = action;
+  const waits = state === "waiting";
+  if (type === "remind" && at) return { label: "Reminder:", text: `${text}, ${dayWords(at, now)}${repeat && repeat !== "once" ? `, then ${REPEATS[repeat]}` : ""}` };
+  if (type === "log" && typeof values?.what === "string") return { label: "Eaten:", text: `${values.what}, ${action.estimate ? `about ${values.kcal} kcal (estimate)` : `${values.kcal} kcal`}` };
+  if (type === "new-path") return { label: state === "accepted" ? "Created the path" : "New path?", text };
+  if (type === "ask") return { label: waits ? `Ask ${DESK_NAMES[agent ?? "codex"]}?` : `Asked ${DESK_NAMES[agent ?? "codex"]}:`, text };
+  if (type === "handoff") return { label: waits ? "Send this message?" : "Sent:", text };
+  if (type === "start") return { label: waits ? `Start a ${mode}?` : mode === "debate" ? "Debate:" : "Build:", text };
+  return { label: LABELS[type] ?? `${type}:`, text };
 }
 
 export const mixName = (names: string[]) => names.join(" + ").slice(0, 40).replace(/\s*\+?\s*$/, "");

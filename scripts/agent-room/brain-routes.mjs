@@ -13,7 +13,10 @@ export function deskRoute({ brain, desk, settings, tasks, reminders, trackers, b
   if (route === 'GET /desk') {
     const all = brain.list();
     // shortcut: every list reads each path's whole chat to count what waits for the owner; keep a count if that gets slow.
-    const waiting = id => brain.chat(id).flatMap(m => m.actions ?? []).filter(a => a.state === 'waiting').length;
+    const waiting = id => brain.chat(id).reduce((sum, m) => {
+      const open = (m.actions ?? []).filter(a => a.state === 'waiting').length;
+      return sum + (m.short ? Math.min(open, 1) : open); // one entry offered for several paths is one question
+    }, 0);
     const { today, problems } = briefs.today(now);
     const state = id => ({ waiting: waiting(id), thinking: desk.thinking(id), due: today.due.filter(r => r.path === id).length });
     return { status: 200, body: {

@@ -194,6 +194,15 @@ test('tasks, reminders and entries are ticked off and removed by their own path 
   assert.deepEqual([empty.tasks, empty.reminders, empty.tracker.today], [[], [], []]);
 });
 
+test('one question with several answers waits as one', async t => {
+  const { call, make } = await boot(t);
+  await make({ name: 'A' });
+  await make({ name: 'B' });
+  await call('POST', '/desk/paths/executive/chat', { text: 'task buy paper' });
+  assert.equal((await call('GET', '/desk/paths/executive')).body.messages.at(-1).actions.length, 2);
+  assert.equal((await call('GET', '/desk')).body.executive.waiting, 1);
+});
+
 test('the Executive cannot be changed or deleted', async t => {
   const { call } = await boot(t);
   assert.deepEqual([(await call('POST', '/desk/paths/executive', { name: 'Boss' })).status, (await call('POST', '/desk/paths/executive/delete', { name: 'Executive' })).status], [409, 409]);

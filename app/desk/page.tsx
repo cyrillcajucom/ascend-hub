@@ -3,15 +3,16 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { Button } from "@/components/neo/button";
 import { offlineReason, RoomOffline } from "../room/room-parts";
 import { themePref } from "../room/theme";
-import type { DeskPath, Notes, OpenPath, PathInfo } from "./desk-types";
-import { fullName } from "./desk-view";
-import { PathAbout, type NotesDraft, type PathChange } from "./path-about";
+import type { BriefTimes, Desk, Notes, OpenPath, PathInfo } from "./desk-types";
+import { EXECUTIVE, fullName } from "./desk-view";
+import { NotesSection, PathAbout, type NotesDraft, type PathChange } from "./path-about";
 import { PathChat } from "./path-chat";
+import { answered, type ItemChange } from "./path-lists";
 import { PathMap } from "./path-map";
 import { PathTree, type CreatePath } from "./path-tree";
+import { TodayLists } from "./today";
 
 const API = "/api/room/desk";
-type Desk = { paths: DeskPath[]; folders: string[] };
 type Answer = { message?: unknown; error?: string; path?: PathInfo; notes?: Notes };
 
 const onHash = (listener: () => void) => {
@@ -20,15 +21,16 @@ const onHash = (listener: () => void) => {
 };
 const select = (id: string) => { window.location.hash = id; };
 
-// Every path, and the open one. The open path is the address's hash, so reload and Back work.
+// Every path, and the open chat: the path in the address's hash, so reload and Back work, or else the Executive.
 function useDesk() {
   const [desk, setDesk] = useState<Desk | null>(null);
   const [open, setOpen] = useState<OpenPath | null>(null);
   const [offline, setOffline] = useState<string | null>(null);
   const [asked, setAsked] = useState(0);
   const hash = useSyncExternalStore(onHash, () => window.location.hash.slice(1), () => "");
-  const current = desk?.paths.find(p => p.id === hash) ?? desk?.paths.find(p => !p.archived) ?? null;
-  const id = current?.id ?? null;
+  const current = desk?.paths.find(p => p.id === hash) ?? null;
+  // Until the paths are known, a hash may still be one of them.
+  const id = current?.id ?? (desk || !hash || hash === EXECUTIVE ? EXECUTIVE : null);
 
   useEffect(() => {
     let live = true;
@@ -47,7 +49,7 @@ function useDesk() {
       setOffline(null);
       setDesk(next);
       if (path) setOpen(path);
-      return next.paths.some(p => p.thinking);
+      return Boolean(next.executive.thinking) || next.paths.some(p => p.thinking);
     };
     const tick = async () => {
       const thinking = await load().catch(() => { if (live) setOffline("Hub could not be reached."); return false; });
@@ -74,7 +76,7 @@ function useDesk() {
     const made = data.path;
     if (made) {
       // Shown at once; the next answer from the room replaces it.
-      setDesk(d => d && { ...d, paths: [...d.paths.filter(p => p.id !== made.id), { ...made, readers: made.agents, waiting: 0, thinking: null }] });
+      setDesk(d => d && { ...d, paths: [...d.paths.filter(p => p.id !== made.id), { ...made, readers: made.agents, waiting: 0, due: 0, thinking: null }] });
       select(made.id);
     }
     return error;
@@ -94,11 +96,11 @@ function useDesk() {
     return { error: null };
   }, [post]);
 
-  return { desk, open: open?.path.id === id ? open : null, offline, current, send, create, change, saveNotes };
+  return { desk, open: open?.path.id === id ? open : null, offline, current, id, send, create, change, saveNotes };
 }
 
 export default function DeskPage() {
-  const { desk, open, offline, current, send, create, change, saveNotes } = useDesk();
+  const { desk, open, offline, current, id, send, create, change, saveNotes } = useDesk();
   const theme = useSyncExternalStore(themePref.subscribe, themePref.get, () => "wood" as const);
   // Kept here, so another path, the map or a restart of the room never costs unsent text.
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -109,43 +111,59 @@ export default function DeskPage() {
   const closeButton = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (aboutOpen) closeButton.current?.focus(); }, [aboutOpen]);
   const closeAbout = () => { setAboutOpen(false); aboutButton.current?.focus(); };
-  const openPath = (id: string) => { setMapOn(false); setAboutOpen(false); select(id); };
+  const openPath = (pathId: string) => { setMapOn(false); setAboutOpen(false); select(pathId); };
+  const [listError, setListError] = useState<string | null>(null);
+  const executive = id === EXECUTIVE;
+  const changeItem = (pathId: string, item: ItemChange) => send(`/paths/${pathId}/items`, item);
+  // Shown beside the Executive's chat; a path shows its own errors there.
+  const saveBriefs = async (times: BriefTimes) => { const failed = await send("/briefs", times); setListError(failed); return failed === null; };
   const parent = desk?.paths.find(p => p.id === current?.parent);
-  const ready = !offline && desk && current && open ? { desk, open } : null;
-  const showMap = mapOn && ready !== null;
+  const ready = !offline && desk && open ? { desk, open } : null;
+  const hasPaths = Boolean(desk?.paths.some(p => !p.archived));
+  const showMap = mapOn && ready !== null && hasPaths;
+  const title = executive ? "Executive" : current?.name ?? "Desk";
+  const problems = ready ? [...new Set([...(executive ? ready.desk.problems : []), ...ready.open.problems])] : [];
+  const notesOf = (pathId: string) => ({ draft: notesDrafts[pathId], onDraft: (draft: NotesDraft | undefined) => setNotesDrafts(d => ({ ...d, [pathId]: draft })) });
   return (
     <main className={`agent-room room-app desk-app${showMap ? " is-map" : ""}${ready ? "" : " is-bare"}`} data-theme={theme}>
-      <PathTree paths={desk?.paths ?? null} currentId={current?.id ?? null} onOpen={openPath} create={create}
+      <PathTree paths={desk?.paths ?? null} executive={desk && { ...desk.executive, due: desk.today.due.length }} currentId={id} onOpen={openPath} create={create}
         restore={id => change(id, { archived: false })} remove={(id, name) => send(`/paths/${id}/delete`, { name })} />
-      <section className="room-center" aria-label={current && desk ? fullName(current, desk.paths) : "Desk"}>
+      <section className="room-center" aria-label={current && desk ? fullName(current, desk.paths) : title}>
         <header className="agent-room-bar">
-          <h1 className="agent-room-title">{showMap ? "All paths" : <>{parent && <small>{parent.name} / </small>}{current?.name ?? "Desk"}</>}</h1>
+          <h1 className="agent-room-title">{showMap ? "All paths" : <>{parent && <small>{parent.name} / </small>}{title}</>}</h1>
           {ready && (
             <div className="desk-row">
-              <Button type="button" size="sm" variant="neutral" onClick={() => setMapOn(on => !on)}>{showMap ? "Show chat" : "Show map"}</Button>
-              <Button ref={aboutButton} type="button" size="sm" variant="neutral" className="desk-about-button" aria-expanded={aboutOpen} onClick={() => setAboutOpen(true)}>About</Button>
+              <Button type="button" size="sm" variant="neutral" disabled={!hasPaths} onClick={() => setMapOn(on => !on)}>{showMap ? "Show chat" : "Show map"}</Button>
+              <Button ref={aboutButton} type="button" size="sm" variant="neutral" className="desk-about-button" aria-expanded={aboutOpen} onClick={() => setAboutOpen(true)}>{executive ? "Today" : "About"}</Button>
             </div>
           )}
         </header>
         {offline ? <RoomOffline reason={offline} />
           : !desk ? <p className="desk-hint">Opening the Desk…</p>
-          : !current ? <p className="desk-hint">No paths yet. Add your first one.</p>
-          : !open ? <p className="desk-hint">Opening {current.name}…</p>
-          : showMap ? <PathMap paths={desk.paths} currentId={current.id} onOpen={openPath} />
-          : <PathChat key={open.path.id} open={open} draft={drafts[open.path.id] ?? ""} onDraft={text => setDrafts(d => ({ ...d, [open.path.id]: text }))}
+          : !open ? <p className="desk-hint">Opening {title}…</p>
+          : showMap ? <PathMap paths={desk.paths} currentId={id} onOpen={openPath} />
+          : <PathChat key={open.path.id} open={open} paths={desk.paths} due={executive ? desk.today.due : desk.today.due.filter(r => r.path === open.path.id)}
+              done={r => changeItem(r.path, answered(r))} draft={drafts[open.path.id] ?? ""} onDraft={text => setDrafts(d => ({ ...d, [open.path.id]: text }))}
               send={(verb, body) => send(`/paths/${open.path.id}/${verb}`, body)} onOpen={openPath} />}
       </section>
       {ready && (
-        <aside className={`room-right desk-about${aboutOpen ? " is-open" : ""}`} aria-label={`About ${ready.open.path.name}`} onKeyDown={e => { if (e.key === "Escape" && aboutOpen) closeAbout(); }}>
+        <aside className={`room-right desk-about${aboutOpen ? " is-open" : ""}`} aria-label={executive ? "Today" : `About ${ready.open.path.name}`} onKeyDown={e => { if (e.key === "Escape" && aboutOpen) closeAbout(); }}>
           <Button ref={closeButton} type="button" size="sm" variant="neutral" className="desk-about-close" onClick={closeAbout}>Close</Button>
-          <PathAbout key={ready.open.path.id} open={ready.open} paths={ready.desk.paths} folders={ready.desk.folders} draft={notesDrafts[ready.open.path.id]}
-            onDraft={draft => setNotesDrafts(d => ({ ...d, [ready.open.path.id]: draft }))}
+          {problems.map(p => <p key={p} role="alert" className="agent-room-error desk-about-error">{p}</p>)}
+          {executive ? (
+            <>
+              {listError && <p role="alert" className="agent-room-error desk-about-error">{listError}</p>}
+              <TodayLists today={ready.desk.today} change={(pathId, item) => void changeItem(pathId, item).then(setListError)} saveBriefs={saveBriefs} onOpen={openPath} />
+              <NotesSection notes={ready.open.notes} {...notesOf(EXECUTIVE)} save={(text, version) => saveNotes(EXECUTIVE, text, version)} />
+            </>
+          ) : <PathAbout key={ready.open.path.id} open={ready.open} paths={ready.desk.paths} folders={ready.desk.folders} {...notesOf(ready.open.path.id)}
+            changeItem={item => changeItem(ready.open.path.id, item)}
             change={async body => {
               const failed = await change(ready.open.path.id, body);
-              if (body.archived && !failed) select(""); // back to the first path that is still in the tree
+              if (body.archived && !failed) select(EXECUTIVE);
               return failed;
             }}
-            saveNotes={(text, version) => saveNotes(ready.open.path.id, text, version)} />
+            saveNotes={(text, version) => saveNotes(ready.open.path.id, text, version)} />}
         </aside>
       )}
     </main>

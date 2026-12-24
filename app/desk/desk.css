@@ -22,6 +22,7 @@
 .room-app.desk-app button.desk-node { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; text-align: left; border-color: transparent; background: none; color: var(--deep-text); box-shadow: none; }
 .room-app.desk-app button.desk-node:hover:not(:disabled) { transform: none; border-color: #000; background: color-mix(in srgb, var(--deep-text) 8%, transparent); }
 .room-app.desk-app button.desk-node[aria-current="page"], .room-app.desk-app button.desk-node[aria-current="page"]:hover:not(:disabled) { border-color: #000; background: var(--paper); color: var(--ink); box-shadow: 3px 3px 0 0 #000; }
+.room-app.desk-app button.desk-executive { flex: none; border-color: color-mix(in srgb, var(--deep-text) 35%, transparent); } .desk-executive svg { flex: none; }
 .desk-node-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .desk-node.is-top .desk-node-name { font-weight: 700; }
 .desk-dot { width: 11px; height: 11px; flex: none; border: 2px solid #000; border-radius: 3px; }
@@ -62,8 +63,15 @@
 .desk-chip.is-refused { background: var(--highlight); }
 .room-app.desk-app .desk-chip button { flex: none; padding: 1px 8px; font-size: 12px; font-weight: 700; background: var(--sand); box-shadow: none; }
 .room-app.desk-app .desk-chip button:hover:not(:disabled) { transform: none; background: var(--accent); color: var(--accent-ink); }
+/* A whole message or task that goes out after a click. */
+.desk-chip.is-whole { flex-wrap: wrap; width: 100%; padding: 7px 9px; } .desk-chip.is-whole .desk-chip-text { flex: 1 1 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
+.desk-chip small { font-size: 12px; } .desk-chip a { color: inherit; font-weight: 700; }
+.room-app.desk-app .desk-chip button.desk-chip-path { background: none; border-style: dashed; }
 .desk-thinking { margin: 0; display: flex; align-items: center; gap: 8px; color: var(--on-page-muted); }
 
+/* Due reminders, above the message box. */
+.desk-due { flex: none; max-height: 30vh; overflow-y: auto; list-style: none; margin: 0 22px 10px; padding: 4px 10px; background: var(--highlight); color: var(--ink); border: 2px solid #000; border-radius: 5px; }
+.desk-due li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 5px 0; } .desk-due span { min-width: 0; overflow-wrap: anywhere; }
 .desk-composer { flex: none; display: flex; align-items: flex-end; gap: 8px; margin: 0 22px 18px; padding: 8px; background: var(--paper); color: var(--ink); border: 2px solid #000; border-radius: 8px; box-shadow: 3px 3px 0 0 #000; }
 .desk-composer:focus-within { border-color: var(--accent); }
 .desk-app .desk-composer textarea { flex: 1; min-width: 0; min-height: 36px; max-height: 220px; padding: 7px 8px; font: inherit; color: inherit; background: none; border: 0; resize: none; field-sizing: content; }
@@ -75,6 +83,13 @@
 .desk-about .agent-room-section-body > :is([data-slot="textarea"], [data-slot="native-select-wrapper"], form, .desk-newer) { width: 100%; }
 .desk-about .agent-room-check { overflow-wrap: anywhere; } .desk-about .agent-room-check small { color: var(--on-paper-muted); }
 .desk-about .desk-notes { min-height: 130px; max-height: 420px; field-sizing: content; resize: vertical; }
+.desk-about .agent-room-section-body > :is(.desk-items, .desk-task-group, .limits-bars) { width: 100%; }
+.desk-items { list-style: none; margin: 0; padding: 0; } .desk-items li { display: flex; align-items: flex-start; gap: 8px; padding: 5px 0; } .desk-items li + li { border-top: 1px solid color-mix(in srgb, var(--ink) 18%, transparent); }
+.desk-item-text { flex: 1; min-width: 0; overflow-wrap: anywhere; } .desk-items small { color: var(--on-paper-muted); }
+.desk-items .is-due { margin: 0 -6px; padding: 5px 6px; background: var(--highlight); } .desk-items .is-done .desk-item-text span { text-decoration: line-through; color: var(--on-paper-muted); }
+.room-app.desk-app button.desk-link { padding: 0; font-size: 12.5px; font-weight: 700; color: inherit; background: none; border: 0; box-shadow: none; text-decoration: underline; }
+.desk-room-line { margin: 0; overflow-wrap: anywhere; } .desk-about .agent-room-section-body > a { color: inherit; text-decoration: underline; }
+.desk-briefs { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; } .desk-about .desk-briefs label { display: grid; grid-template-columns: minmax(0, 1fr) 112px 22px; align-items: center; justify-items: start; gap: 8px; width: 100%; }
 .desk-newer { padding: 8px 10px; background: var(--highlight); border: 2px solid #000; border-radius: 5px; font-size: 12.5px; }
 .desk-newer p { margin: 0 0 6px; } .desk-newer pre { margin: 0; max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .desk-about > .desk-about-error { padding: 8px 10px; background: var(--paper); border: 2px solid #000; border-radius: 5px; }
@@ -112,7 +127,7 @@
   .desk-left { max-height: 42vh; border-right: 0; border-bottom: 2px solid #000; }
   .desk-chat { padding: 14px; }
   .desk-msg { max-width: 92%; }
-  .desk-composer { margin: 0 12px 12px; flex-wrap: wrap; }
+  .desk-composer { margin: 0 12px 12px; flex-wrap: wrap; } .desk-due { margin: 0 12px 8px; }
   .desk-app .desk-composer textarea { flex-basis: 100%; }
 }
 @media (prefers-reduced-motion: reduce) { .desk-node-busy { animation: none; } }
