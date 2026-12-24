@@ -33,7 +33,7 @@ export function splitProposal(text) {
   const notes = block.ok ? cleanNotes(block.value?.memory) : [];
   const skill = block.ok ? cleanSkillProposal(block.value?.skill) : null;
   const summary = String(text).replace(/```json\s*\n[\s\S]*?```/g, '').trim();
-  return { summary, notes, skill, docs: block.ok ? cleanDocs(block.value?.docs) : [] };
+  return { summary, notes, skill, docs: block.ok ? cleanDocs(block.value?.docs) : [], page: (block.ok && block.value?.page) || null };
 }
 
 export function memoryKey({ repo, project }) {

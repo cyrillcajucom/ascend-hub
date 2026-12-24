@@ -277,6 +277,7 @@ function stageRules(stage, agent, roles, extra, roleSets = []) {
         + 'Only include a note if it would change how an agent works here; the owner approves each one.\n'
         + 'If this work made something in the project\'s own docs wrong, add to the same json block "docs": [{"file": "docs/use.md", "wrong": "one sentence"}]. '
         + 'Only what you checked in the code; leave it out when nothing is wrong. Another turn corrects them.\n'
+        + pageRules(extra.page)
         + 'If this session worked out a procedure that would help agents in other projects too, add to the same json block "skill": '
         + '{"name": "short name", "description": "one sentence on when to use it", "body": "the steps in Markdown"}. '
         + 'Leave "skill" out unless it is clearly reusable; the owner decides whether to keep it.';
@@ -307,6 +308,18 @@ function stageRules(stage, agent, roles, extra, roleSets = []) {
     default:
       throw new Error(`Unknown stage ${stage}`);
   }
+}
+
+// The owner's page about what the project can do. The room checks every claim against the files, so the names must be exact.
+function pageRules(page) {
+  if (!page) return '';
+  const numbered = (title, lines) => (lines.length ? `${title}\n${lines.map((l, i) => `${i + 1}. ${l.text}`).join('\n')}\n` : '');
+  return 'Always add "page" to the same json block, for the owner\'s page about what this project can do: '
+    + '{"added": [{"text": "You can ...", "files": ["src/a.js"]}], "changed": [{"text": "...", "files": ["src/b.js"], "was": 1}], "removed": [{"text": "...", "files": ["src/c.js"], "was": 2}], "problems": [{"text": "...", "files": []}], "fixed": [1]}. '
+    + 'Write what a person can see or do, not which functions exist, one short sentence each. Every added, changed and removed line names at least one file of this list, spelled the same. '
+    + 'A line that is on the page now carries its number as "was"; known problems that are solved go in "fixed" by their number. Leave out what did not change.\n'
+    + `THE FILES THIS BUILD CHANGED:\n${cap(page.changed.map(f => `- ${f.status} ${f.path}`).join('\n'), 4000)}\n`
+    + numbered('ON THE PAGE NOW:', page.items) + numbered('KNOWN PROBLEMS:', page.problems);
 }
 
 function docsRules({ files, stale, noticed, readme, wrong = [], changed }) {

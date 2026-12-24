@@ -296,6 +296,17 @@ export const blobAt = (dir, commit, path) => gitBytes(dir, ['show', `${commit}:$
 export const archiveAt = (dir, commit) => gitBytes(dir, ['archive', '--format=zip', commit]);
 // A diff that git apply takes, pictures included.
 export const patchOf = (dir, base, commit) => gitBytes(dir, ['diff', '--binary', '--full-index', '--no-renames', '--no-ext-diff', '--no-color', base, commit, '--']);
+export const fullCommit = (dir, ref) => git(dir, ['rev-parse', '--verify', '-q', `${ref}^{commit}`]).trim();
+export const commitsOf = (dir, ref) => git(dir, ['rev-list', ref]).trim().split('\n');
+// How many commits of ref are in none of the others; a commit that Git no longer has counts as nothing.
+export const commitsSince = (dir, ref, others) => Number(git(dir, ['rev-list', '--count', '--ignore-missing', ref, '--not', ...others]).trim());
+// Files that were moved between two commits: Map of old to new path. Empty when Git no longer has the first one.
+export function movedFiles(dir, from, to) {
+  try {
+    const parts = git(dir, ['diff', '--name-status', '-M', '--diff-filter=R', '-z', from, to, '--']).split('\0');
+    return new Map(Array.from({ length: Math.floor(parts.length / 3) }, (_, i) => [parts[i * 3 + 1], parts[i * 3 + 2]]));
+  } catch { return new Map(); }
+}
 export const changedBetween = (dir, base, commit) => git(dir, ['diff', '--name-only', '--no-renames', '-z', base, commit, '--']).split('\0').filter(Boolean);
 
 const STATUS = { A: 'added', M: 'changed', D: 'deleted', T: 'changed' };

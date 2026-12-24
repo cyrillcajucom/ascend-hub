@@ -15,6 +15,8 @@ import { connectorList } from './connectors.mjs';
 import { AGENT_IDS } from './parse.mjs';
 import { listDebateFolders, listRepos, resolveRepo, roomDataDir, roomError } from './paths.mjs';
 import { finishWorktree, producedBlob, producedFiles, producedZip, projectFile, projectFiles, rootCommit, suggestCheck } from './project.mjs';
+import { describeProject, editItem, listProjects, pageView } from './project-page.mjs';
+import { AGENT_NAMES } from './prompts.mjs';
 import { claudeQuota, fullness, latestCodexQuota, quotaWarning, readAgyQuota } from './quota.mjs';
 import { freeCheck, needsRealQuestion } from './ready.mjs';
 import { memoryPullRequest, readMemory, writeMemory } from './memory.mjs';
@@ -182,6 +184,7 @@ function readSession(dataDir, id) {
 
 const STATUS_FOR = { SKILL_SCAN: 409, SKILL_EXISTS: 409, BODY_TOO_LARGE: 413, PROJECT_EXISTS: 409, SKILL_PICK: 409, SKILL_FETCH_FAILED: 502, GITHUB_FAILED: 502, REVIEW_POSTED: 409, WHY_NOT_NOW: 409, NOTHING_WENT_WRONG: 409, CASE_GONE: 409,
   PATH_UNKNOWN: 404, ACTION_UNKNOWN: 404, PATH_ARCHIVED: 409, PATH_BUSY: 409, NOTES_CHANGED: 409, PATH_NOT_ARCHIVED: 409, PATH_HAS_CHILDREN: 409, NOTE_GONE: 409, NOTHING_TO_RETRY: 409, QUESTION_CLOSED: 409, ACTION_CLOSED: 409,
+  PROJECT_UNKNOWN: 404, ITEM_UNKNOWN: 404, PAGE_NOT_EMPTY: 409, DESCRIBE_BUSY: 409,
   TASK_UNKNOWN: 404, REMINDER_UNKNOWN: 404, ENTRY_UNKNOWN: 404, PATH_FIXED: 409, TRACKER_UNAVAILABLE: 409, TASKS_UNREADABLE: 409, REMINDERS_UNREADABLE: 409 };
 
 // ASCEND_ROOM_IDLE_MS: how long the room waits without requests before it exits; 0 never exits.
@@ -310,6 +313,25 @@ export async function startRoomServer({ dataDir, settings, runTurn: runCli = rea
     } catch (error) {
       queue.fail(item, error.message);
     }
+  };
+  // One project at a time is described, by the first AI that answers; the page asks again until it is done. failed: why the last try gave nothing.
+  let describing = null;
+  const failed = {};
+  const describe = key => {
+    if (describing) throw roomError('DESCRIBE_BUSY', 'Another project is being described. Wait a minute.');
+    if (!pageView(dataDir, key, listDebateFolders(settings)).empty) throw roomError('PAGE_NOT_EMPTY', 'This project already has a page.');
+    describing = key;
+    delete failed[key];
+    const ask = async (prompt, repo) => {
+      let why = 'No AI is ready.';
+      for (const id of agentOrder('normal', settings.models, readyAgents(), { ...desk, now: now() })) {
+        const answer = await desk.runAgent(id, settings.models.normal[id], { prompt, repo, signal: AbortSignal.timeout(settings.timeouts.chat) });
+        if (answer.text) return answer.text;
+        why = `${AGENT_NAMES[id]} ${answer.why}.`;
+      }
+      throw roomError('DESCRIBE_FAILED', why);
+    };
+    describeProject(dataDir, key, { folders: listDebateFolders(settings), ask }).catch(error => { failed[key] = error.message.replace(/^[A-Z_]+: /, ''); }).finally(() => { describing = null; });
   };
   // The Desk's clock: due reminders, then the two briefs. One that cannot work must not stop the other, and says so once.
   const warned = {};
@@ -502,6 +524,15 @@ export async function startRoomServer({ dataDir, settings, runTurn: runCli = rea
         // A case that was kept before the owner said why gets the reason too.
         if (shown(state, dataDir).wentWrong?.kept) keepCase({ dataDir, dir, state });
         return send(200, { why: state.why });
+      }
+      const project = /^(GET|POST) \/projects(?:\/([^/]+))?(\/describe)?$/.exec(route);
+      if (project && (project[1] === 'GET' ? !project[3] : project[2])) {
+        const [, method, key, more] = project;
+        const folders = listDebateFolders(settings);
+        if (!key) return send(200, { projects: listProjects(dataDir, folders) });
+        if (more) describe(key);
+        else if (method === 'POST') editItem(dataDir, key, body);
+        return send(more ? 202 : 200, { page: pageView(dataDir, key, folders), describing: describing === key, error: failed[key] ?? null });
       }
       if (route === 'GET /worktrees') return send(200, { worktrees: leftoverWorktrees(dataDir) });
       if (route === 'POST /worktrees/clean') {

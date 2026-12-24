@@ -7,7 +7,7 @@ import { conversationId, errorText, RATE_LIMITED, shellCommands, skillReads, sub
 import { dangerousCommand } from './guard.mjs';
 import { AGENT_IDS, extractJsonBlock, isReady, readPick, samePick, validateJudge, validatePlan, validateProgress, validateReassign, validateRoles, validateVerdict } from './parse.mjs';
 import { PROJECT_NAME, freeName, resolveDebateFolder, resolveProjectDir, resolveRepo, roomError } from './paths.mjs';
-import { branchDiff, commitAll, commitDiff, createProject, patchOf, createWorktree, suggestCheck, deleteBranch, excludeFromGit, fastForward, finishWorktree, githubItem, headCommit, lastCommitDiff, linkDependencies, openPullRequest, postPrReview, producedFiles, renderPlan, resetTo, rollback, rootCommit, runCheck, workingDiff, coveragePercent, trackedFiles } from './project.mjs';
+import { branchDiff, commitAll, commitDiff, createProject, patchOf, createWorktree, suggestCheck, deleteBranch, excludeFromGit, fastForward, finishWorktree, githubItem, headCommit, lastCommitDiff, linkDependencies, openPullRequest, postPrReview, producedFiles, renderPlan, resetTo, rollback, rootCommit, runCheck, workingDiff, coveragePercent, trackedFiles, treeAt } from './project.mjs';
 import { projectName } from './project-name.mjs';
 import { AGENT_NAMES, buildPrompt } from './prompts.mjs';
 import { attention, GATES, names } from './attention.mjs';
@@ -20,6 +20,7 @@ import { cleanWhy, evidence, REJECTED, shown } from './cases.mjs';
 import { attachmentLines, cleanAttachments, copyAttachments, saveAttachments, taskReferences } from './attachments.mjs';
 import { agentOrder, withModel } from './models.mjs';
 import { commandLine, docsWork, noticedLine, readDoc, staleDocs, staleLine, wrongCommands } from './docs-check.mjs';
+import { addSession, filesOfCommit, pageLines, pageOf } from './project-page.mjs';
 import { DEFAULT_TEAM, MAX_TEAM } from './parts.mjs';
 import { pastTurns, previewOf } from './estimate.mjs';
 import { dropParts, handOver, runPool, settle } from './pool.mjs';
@@ -90,6 +91,8 @@ function chooseTeam(body, { bugfix, repos }) {
 
 const inOrder = agents => AGENT_IDS.filter(id => agents.includes(id));
 const clock = iso => new Date(iso).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+const ROOM_FILES = ['PLAN.md', 'SUMMARY.md']; // written by the room itself into a new project
+const inPlace = (place, line) => (place?.id ? `${place.id}/${line}` : line);
 const cap = (text, max) => (text.length > max ? `${text.slice(0, max)}\n[truncated]` : text);
 const given = value => value !== undefined && value !== null && value !== '';
 
@@ -1354,9 +1357,13 @@ export class RoomSession {
   async finishStep() {
     const orchestrator = this.state.roles.orchestrator;
     const talk = {};
-    const text = await this.turn(orchestrator, 'read', this.prompt('finish', orchestrator), 'summarizing', [], { talk });
+    const lines = pageLines(this.dataDir, this.state);
+    const changed = this.places.flatMap(p => producedFiles(p.dir, p.base).files.filter(f => !ROOM_FILES.includes(f.path)).map(f => ({ status: f.status, path: inPlace(p, f.path) })));
+    const text = await this.turn(orchestrator, 'read', this.prompt('finish', orchestrator, { page: { ...lines, changed } }), 'summarizing', [], { talk });
     if (text === null) return;
-    const { summary, notes, skill, docs } = splitProposal(text);
+    const { summary, notes, skill, docs, page } = splitProposal(text);
+    this.state.page = pageOf(page, { tasks: this.state.plan.tasks, changed, lines, paths: new Set(this.places.flatMap(p => [...treeAt(p.dir, 'HEAD').keys()].map(f => inPlace(p, f)))),
+      filesOf: t => filesOfCommit(this.taskDir(t), t.commit).map(f => inPlace(this.places.find(p => p.dir === this.taskDir(t)), f)) });
     this.state.memoryProposal = notes;
     this.state.skillProposal = skill;
     if (this.state.repo) {
@@ -1384,7 +1391,7 @@ export class RoomSession {
     for (const { id, dir } of this.places) resetTo(dir, docs.from[id]);
     let asked = false;
     for (const place of this.places) {
-      const named = line => (place.id ? `${place.id}/${line}` : line);
+      const named = line => inPlace(place, line);
       try {
         const found = this.docsIn(place);
         if (!found) continue;
@@ -1579,6 +1586,7 @@ export class RoomSession {
       this.keepNotes(decision, memory);
       this.say('room', `Owner ${decision === 'accept' ? 'accepted' : 'rejected'} the result.`);
     }
+    if (TERMINAL.has(state.stage)) this.keepPage(decision);
     if (refused) {
       addTrouble(state, { kind: 'owner', why: 'You rejected the result.', ...refused });
       this.dropGuess();
@@ -1595,6 +1603,15 @@ export class RoomSession {
     const work = { commit: headCommit(projectDir), base: repo?.base ?? rootCommit(projectDir) };
     if (repo) writeFileSync(join(this.dir, REJECTED), patchOf(projectDir, work.base, work.commit));
     return work;
+  }
+
+  // The project's page takes in what the owner approved. The decision stands whatever happens here.
+  keepPage(decision) {
+    try {
+      addSession(this.dataDir, this.state, { decision, page: this.state.page });
+    } catch (error) {
+      this.say('room', `The project page was not updated: ${error.message}`);
+    }
   }
 
   setWhy(text) {
@@ -1710,6 +1727,7 @@ export class RoomSession {
     clearTimeout(this.retryTimer);
     state.pause = null;
     delete state.docs;
+    delete state.page;
     state.memoryProposal = [];
     this.say('room', `Owner rewound the session to ${label}.`);
     this.save();
@@ -1815,6 +1833,7 @@ export class RoomSession {
     // A task cut off mid-run never finished, so the board must not keep showing it as running.
     for (const task of this.state.plan?.tasks ?? []) if (task.status === 'running' || task.status === 'review') task.status = 'pending';
     this.explain({ guess: false });
+    if (this.state.stageLog.some(s => s.stage === 'build')) this.keepPage('stop');
     this.save();
     // The session has stopped whatever happens next; a cleanup that fails is told, not thrown back at the owner.
     try {

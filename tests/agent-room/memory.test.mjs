@@ -14,8 +14,8 @@ test('notes are short single lines, at most five per proposal', () => {
 
 test('the finish summary carries the proposed notes in a json block that is cut from SUMMARY.md', () => {
   const text = '# Summary\nBuilt it.\n```json\n{"memory": ["Run tests with node --test", "Keep exports ESM"]}\n```\n';
-  assert.deepEqual(splitProposal(text), { summary: '# Summary\nBuilt it.', notes: ['Run tests with node --test', 'Keep exports ESM'], skill: null, docs: [] });
-  assert.deepEqual(splitProposal('Plain summary.'), { summary: 'Plain summary.', notes: [], skill: null, docs: [] });
+  assert.deepEqual(splitProposal(text), { summary: '# Summary\nBuilt it.', notes: ['Run tests with node --test', 'Keep exports ESM'], skill: null, docs: [], page: null });
+  assert.deepEqual(splitProposal('Plain summary.'), { summary: 'Plain summary.', notes: [], skill: null, docs: [], page: null });
   const noticed = splitProposal('S.\n```json\n{"docs": [{"file": ".\\\\docs\\\\use.md", "wrong": "It says\\n text."}, {"file": "a.md"}, "x"]}\n```');
   assert.deepEqual(noticed.docs, [{ file: 'docs/use.md', wrong: 'It says text.' }]);
 });

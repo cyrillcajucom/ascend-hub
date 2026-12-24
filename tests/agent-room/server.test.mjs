@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import test from 'node:test';
+import { commitAll, createProject } from '../../scripts/agent-room/project.mjs';
 import { idleFromEnv, startRoomServer } from '../../scripts/agent-room/server.mjs';
 import { RoomSession } from '../../scripts/agent-room/session.mjs';
 import { fakeRunTurn, json, tempRoom, testSettings } from './helpers.mjs';
@@ -324,6 +325,42 @@ test('an answer reaches the team\'s question over the API, once', async () => {
     await call('POST', '/sessions/current/stop');
     await room.close();
   }
+});
+
+test('projects: every known folder is listed, one is described when asked, and its lines can be edited', async t => {
+  let release;
+  const wait = new Promise(resolve => { release = resolve; });
+  const asked = [];
+  const { dataDir, buildsRoot } = tempRoom();
+  const dir = join(buildsRoot, 'planets');
+  mkdirSync(buildsRoot, { recursive: true });
+  createProject(dir);
+  writeFileSync(join(dir, 'app.js'), '1');
+  commitAll(dir, 'app');
+  const runTurn = fakeRunTurn(async c => { asked.push(c); await wait; return { text: json({ items: [{ text: 'You can see planets.', files: ['app.js'] }] }) }; });
+  const room = await startRoomServer({ dataDir, settings: testSettings(buildsRoot), runTurn, probe: async () => ({ state: 'ready' }), port: 0 });
+  t.after(() => room.close());
+  const call = async (method, path, body) => {
+    const res = await fetch(`http://127.0.0.1:${room.port}${path}`, { method, headers: { authorization: `Bearer ${room.token}`, 'content-type': 'application/json' }, body: body && JSON.stringify(body) });
+    return { status: res.status, ...(await res.json()) };
+  };
+  const { projects: [planets] } = await call('GET', '/projects');
+  assert.deepEqual([planets.name, planets.at, planets.empty], ['planets', null, true]);
+  const at = `/projects/${planets.key}`;
+  assert.deepEqual((await call('GET', at)).page.working, []);
+  for (let i = 0; i < 100 && (await call('GET', '/status')).agents.codex.state !== 'ready'; i++) await new Promise(r => setTimeout(r, 10));
+  assert.equal((await call('POST', `${at}/describe`)).status, 202);
+  assert.equal((await call('POST', `${at}/describe`)).status, 409, 'one at a time');
+  assert.equal((await call('GET', at)).describing, true);
+  release();
+  let view = await call('GET', at);
+  for (let i = 0; i < 200 && view.describing; i++) { await new Promise(r => setTimeout(r, 20)); view = await call('GET', at); }
+  assert.deepEqual([view.page.working.map(i => i.text), view.error], [['You can see planets.'], null]);
+  assert.deepEqual([asked.length, asked[0].cwd, asked[0].mode], [1, dir, 'read']);
+  assert.equal((await call('POST', `${at}/describe`)).error, 'PAGE_NOT_EMPTY');
+  assert.deepEqual((await call('POST', at, { do: 'remove', id: view.page.working[0].id })).page.working, []);
+  assert.equal((await call('POST', at, { do: 'remove', id: 'x' })).status, 404);
+  for (const bad of ['/projects/nope-123456', '/projects/..%2f..%2fready', '/projects/planets']) assert.equal((await call('GET', bad)).status, 404, bad);
 });
 
 test('what went wrong: a past session keeps its card, takes the owner\'s reason and can become a test case', async t => {
