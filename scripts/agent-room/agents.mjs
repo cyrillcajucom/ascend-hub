@@ -82,12 +82,14 @@ export function buildInvocation(agentId, mode, prompt, { cwd, settings, outFile,
     // Codex has no working switch for sub-agents (--disable multi_agent still spawned them in the spike).
     const model = ['-m', agent.model, ...(agent.effort ? ['-c', `model_reasoning_effort=${agent.effort}`] : [])];
     const mcp = codexMcp(connectors, settings.envFile);
+    // Plugins, apps and skills are a third of what Codex reads for a small message, and a Desk message uses none of them.
+    const lean = chat ? ['--disable', 'plugins', '--disable', 'apps', '-c', 'skills.include_instructions=false', '-c', 'mcp_servers={}'] : [];
     return {
       command: agent.command,
       // `exec resume` takes fewer flags: the sandbox and the folder must come before it.
       args: resume
         ? [...agent.prefixArgs, 'exec', '--sandbox', edit ? 'workspace-write' : 'read-only', '--skip-git-repo-check', '-C', cwd, 'resume', ...model, '--json', '-o', outFile, ...mcp, resume, '-']
-        : [...agent.prefixArgs, 'exec', ...model, '--sandbox', edit ? 'workspace-write' : 'read-only', '--skip-git-repo-check', ...(chat ? ['--ephemeral'] : []), '--json', '-C', cwd, '-o', outFile, ...mcp, '-'],
+        : [...agent.prefixArgs, 'exec', ...model, '--sandbox', edit ? 'workspace-write' : 'read-only', '--skip-git-repo-check', ...(chat ? ['--ephemeral'] : []), ...lean, '--json', '-C', cwd, '-o', outFile, ...mcp, '-'],
       stdin: prompt,
       outFile,
       stream: 'codex',

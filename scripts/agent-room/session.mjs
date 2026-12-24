@@ -112,6 +112,7 @@ export class RoomSession {
     this.visits = new Map(); // task id -> turns of other parts that read its copy
     this.lastQuota = {};
     this.retryTimer = null;
+    this.limited = {}; // agent -> how often in a row it was refused
     this.loop = null;
     this.lastSave = 0;
     this.startLabels = new Map();
@@ -654,6 +655,7 @@ export class RoomSession {
       this.countTurn(agent, result.durationMs, record.usage);
       if (result.ok) {
         if (this.state.rateRetries) this.state.rateRetries = 0;
+        this.limited[agent] = 0;
         this.say(agent, result.text, { to: typeof to === 'function' ? to(result.text) : to, usage: record.usage, task: task?.id, ask });
         return result.text;
       }
@@ -681,7 +683,8 @@ export class RoomSession {
     const text = [...errors, result.stderr, result.error].filter(Boolean).join('\n');
     if (result.timedOut || !RATE_LIMITED.test(text)) return null;
     const quota = agent === 'codex' && this.settings.codexHome ? latestCodexQuota(this.settings.codexHome) : this.lastQuota[agent];
-    return { retryAt: retryTime(text, quota) };
+    this.limited[agent] = (this.limited[agent] ?? 0) + 1;
+    return { retryAt: retryTime(text, quota, Date.now(), this.limited[agent]) };
   }
 
   // A rate-limited turn is not a failure: it is not counted and does not use up the retry; the session waits and runs the step again.

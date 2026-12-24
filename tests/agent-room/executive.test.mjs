@@ -103,7 +103,7 @@ test('done looks through every list, and a tracker entry finds its tracker', asy
 });
 
 test('only Claude answers, and when it cannot, nobody else does', async () => {
-  const { calls, ask, executive } = desk(({ emit }) => { emit(CLAUDE_LIMIT); return { ok: false }; });
+  const { calls, ask, executive } = desk(({ emit }) => { emit(CLAUDE_LIMIT); return { ok: false }; }, { room: { now: () => new Date(2026, 11, 24, 10).getTime() } });
   const answer = await ask(executive, 'what is on today?');
   assert.deepEqual(calls.map(c => c.agent), ['claude']);
   assert.match(answer.text, /Claude is at its limit until \d\d:\d\d\. Reminders, Today and short entries such as "task …" still work\./);

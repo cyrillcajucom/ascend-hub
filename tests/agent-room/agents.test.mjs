@@ -144,6 +144,12 @@ test('a Desk turn is not kept in Codex\'s history', () => {
   assert.ok(!args('codex').includes('--ephemeral'));
 });
 
+test('a Desk message to Codex leaves the owner\'s plugins and skills out, a build keeps them', () => {
+  const of = (mode, chat) => buildInvocation('codex', mode, 'hi', { cwd: 'D:\\x', settings: defaultSettings({}), outFile: 'D:\\o.txt', chat }).args.join(' ');
+  for (const chat of [{ files: false }, { files: true }]) assert.match(of('read', chat), / --disable plugins --disable apps -c skills\.include_instructions=false -c mcp_servers=\{\} /);
+  for (const mode of ['read', 'edit']) assert.doesNotMatch(of(mode), /--disable|include_instructions/);
+});
+
 test('no read-only Gemini turn carries the switch that turns its plan mode off', () => {
   for (const chat of [undefined, { files: false }, { files: true }]) {
     const { args } = buildInvocation('agy', 'read', 'hi', { cwd: 'D:\\x', settings: defaultSettings({}), chat });

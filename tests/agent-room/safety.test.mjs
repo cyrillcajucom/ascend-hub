@@ -118,6 +118,11 @@ test('retry time: the reset in the error, else a full window, else ten minutes; 
   assert.equal(retryTime('429', quota, now), '2026-10-24T12:01:00.000Z');
   assert.equal(retryTime('429', null, now), '2026-10-24T10:10:00.000Z');
   assert.equal(retryTime('limit reached|1000000000', null, now), '2026-10-24T10:10:00.000Z');
+  // "Too many requests" while the limits have room is over in a moment, but not when it keeps coming back.
+  const room = { fiveHour: { usedPercent: 20, resetsAt: '2026-10-24T12:00:00Z' }, weekly: null };
+  assert.equal(retryTime('last status: 429 Too Many Requests', room, now), '2026-10-24T10:01:00.000Z');
+  assert.equal(retryTime('last status: 429 Too Many Requests', room, now, 2), '2026-10-24T10:10:00.000Z');
+  assert.equal(retryTime('You have hit your usage limit.', room, now), '2026-10-24T10:10:00.000Z');
   // Both windows full: wait for the later one.
   const both = { fiveHour: { usedPercent: 100, resetsAt: '2026-10-24T12:00:00Z' }, weekly: { usedPercent: 100, resetsAt: '2026-10-27T08:00:00Z' } };
   assert.equal(retryTime('429', both, now), '2026-10-27T08:01:00.000Z');

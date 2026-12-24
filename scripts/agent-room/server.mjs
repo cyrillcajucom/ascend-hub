@@ -15,6 +15,7 @@ import { AGENT_IDS } from './parse.mjs';
 import { listDebateFolders, listRepos, resolveRepo, roomDataDir, roomError } from './paths.mjs';
 import { finishWorktree, producedBlob, producedFiles, producedZip, projectFile, projectFiles, rootCommit, suggestCheck } from './project.mjs';
 import { claudeQuota, fullness, latestCodexQuota, quotaWarning, readAgyQuota } from './quota.mjs';
+import { freeCheck, needsRealQuestion } from './ready.mjs';
 import { memoryPullRequest, readMemory, writeMemory } from './memory.mjs';
 import { attentionNotifier, phonePush } from './notify.mjs';
 import { replyWatcher } from './phone.mjs';
@@ -188,24 +189,49 @@ export function idleFromEnv(env) {
   return env.ASCEND_ROOM_IDLE_MS !== undefined && Number.isFinite(value) && value >= 0 ? value : 30 * 60_000;
 }
 
-export async function startRoomServer({ dataDir, settings, runTurn: runCli = realRunTurn, probe, fetchImpl = globalThis.fetch, port = 5181, idleMs = 30 * 60_000, probeTtlMs = PROBE_TTL_MS, queueMs = 15_000, wayMs = 60_000, tickMs = 15_000, replyMs = 10_000, now = Date.now, token = randomBytes(32).toString('hex') }) {
-  // Gemini's stream does not name its limits, so they are asked for after its turns.
-  const runTurn = (invocation, options) => runCli(invocation, options).finally(() => { if (invocation.stream === 'agy') void refreshAgyQuota(); });
-  // The readiness probe is a real turn, so it also refreshes Claude's quota before any session runs.
-  const probeOne = probe ?? (id => probeAgent(id, settings, runTurn, event => {
+export async function startRoomServer({ dataDir, settings, runTurn: runCli = realRunTurn, probe, check = freeCheck, fetchImpl = globalThis.fetch, port = 5181, idleMs = 30 * 60_000, probeTtlMs = PROBE_TTL_MS, queueMs = 15_000, wayMs = 60_000, tickMs = 15_000, replyMs = 10_000, now = Date.now, token = randomBytes(32).toString('hex') }) {
+  // When each AI last answered anything. A failed turn ends the proof, so the next check asks for real.
+  const provedFile = join(dataDir, 'ready.json');
+  let proved = {};
+  try { proved = readJson(provedFile) ?? {}; } catch { /* no proof yet */ }
+  const prove = (agent, ok) => {
+    proved[agent] = ok ? new Date().toISOString() : null;
+    try { writeJsonAtomic(provedFile, proved); } catch { /* the next check asks for real */ }
+  };
+  const runTurn = async (invocation, options) => {
+    const agent = invocation.stream;
+    try {
+      const result = await runCli(invocation, options);
+      if (!result.aborted) prove(agent, result.ok);
+      return result;
+    } finally {
+      // Gemini's stream does not name its limits, so they are asked for after its turns.
+      if (agent === 'agy') void refreshAgyQuota();
+    }
+  };
+  // A real turn, so it also refreshes Claude's quota before any session runs.
+  const askOne = probe ?? (id => probeAgent(id, settings, runTurn, event => {
     const value = id === 'claude' ? claudeQuota(event) : null;
     if (value) recordQuota('claude', value);
   }));
+  // An open page checks every few minutes; a tool that says it is signed in, and answered lately, is not asked for real.
+  const probeOne = probe ?? (async id => {
+    const free = needsRealQuestion(proved[id]) ? null : await check(id, settings);
+    if (!free) return askOne(id);
+    if (free.quota) {
+      agyQuotaAt = Date.now();
+      recordQuota(id, free.quota);
+    }
+    return { state: free.state };
+  });
   const expected = Buffer.from(`Bearer ${token}`);
   const agents = Object.fromEntries(AGENT_IDS.map(id => [id, { state: 'checking' }]));
   let probedAt = 0;
   // Resolves once every probe has answered, for callers that must act on fresh readiness (the tray's task box).
   const refreshProbes = () => {
     probedAt = Date.now();
-    return Promise.all(AGENT_IDS.map(id => {
-      agents[id] = { state: 'checking' };
-      return probeOne(id).then(result => { agents[id] = result; }, error => { agents[id] = { state: 'offline', detail: error.message }; });
-    }));
+    // What was known stays until the check has answered, so an AI is not away for the length of every check.
+    return Promise.all(AGENT_IDS.map(id => probeOne(id).then(result => { agents[id] = result; }, error => { agents[id] = { state: 'offline', detail: error.message }; })));
   };
   let session = null;
   const busy = () => Boolean(session && !TERMINAL.has(session.state.stage));
@@ -230,7 +256,7 @@ export async function startRoomServer({ dataDir, settings, runTurn: runCli = rea
     const value = await readAgyQuota(settings);
     if (value) recordQuota('agy', value);
   };
-  // A Claude probe is a real (tiny) turn, so a manual refresh asks at most once a minute.
+  // Claude names its limits only in a real (tiny) turn, so a manual refresh asks at most once a minute.
   let claudeProbedAt = 0;
   const notify = attentionNotifier(settings.notify, fetchImpl);
   const watch = s => {
@@ -372,7 +398,7 @@ export async function startRoomServer({ dataDir, settings, runTurn: runCli = rea
         const claude = !busy() && Date.now() - claudeProbedAt >= 60_000;
         if (claude) {
           claudeProbedAt = Date.now();
-          agents.claude = await probeOne('claude').catch(error => ({ state: 'offline', detail: error.message }));
+          agents.claude = await askOne('claude').catch(error => ({ state: 'offline', detail: error.message }));
         }
         return send(200, { quota, quotaWarning: quotaWarning(quota), refreshed: { codex: Boolean(settings.codexHome), claude } });
       }

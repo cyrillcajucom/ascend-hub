@@ -34,6 +34,25 @@ test('the next turn sees the notes and the chat so far, and the question only on
   assert.equal(prompt.split('Second?').length, 2);
 });
 
+test('one "too many requests" rests an AI for a minute, the next for ten, and an answer starts over', async () => {
+  let now = Date.parse('2026-12-25T10:00:00Z');
+  let refuse = true;
+  const { chat, ask, tasks } = desk(({ agent, emit }) => {
+    if (agent !== 'codex' || !refuse) return { text: 'ok' };
+    emit(CODEX_LIMIT);
+    return { ok: false };
+  }, { room: { now: () => now, quotaOf: () => ({ fiveHour: { usedPercent: 10, resetsAt: '2026-12-25T12:00:00Z' }, weekly: null }) } });
+  const rest = async () => { await ask(tasks, 'hi'); return (chat.coolingUntil.codex - now) / 60_000; };
+  assert.equal(await rest(), 1);
+  now += 61_000;
+  assert.equal(await rest(), 10);
+  now += 601_000;
+  refuse = false;
+  await ask(tasks, 'hi');
+  refuse = true;
+  assert.equal(await rest(), 1);
+});
+
 test('when an AI is at its limit the next one answers, and the first is tried last for a while', async () => {
   const { brain, tasks, calls, ask } = desk(({ agent, emit }) => {
     if (agent !== 'codex') return { text: 'hi' };

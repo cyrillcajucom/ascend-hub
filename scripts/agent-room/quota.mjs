@@ -118,15 +118,21 @@ function waitTime(text, now) {
   return now + [...wait.matchAll(/(\d+)\s*([dhms])/gi)].reduce((sum, [, n, unit]) => sum + Number(n) * seconds[unit.toLowerCase()] * 1000, 0);
 }
 
+// "Too many requests" by itself is a crowd at the provider, not the owner's subscription running out.
+const MOMENTARY = /too many requests|\b429\b/i;
+const A_LIMIT = /limit (?:reached|exceeded)|(?:usage|session|weekly|hit your) limit|quota|resource.?exhausted/i;
+
 // When a rate-limited agent may try again, a minute after: the epoch in the error ("...limit reached|1792000000") or the wait it
-// names; else the latest reset of its full windows (all of them must clear); else the clock time in the error; else in ten minutes.
-export function retryTime(errorText, quota, now = Date.now()) {
+// names; else the latest reset of its full windows (all of them must clear); else the clock time in the error; else in ten minutes,
+// or in one for the first "too many requests" of a row while its windows, when known, have room.
+export function retryTime(errorText, quota, now = Date.now(), inARow = 1) {
   const text = String(errorText ?? '');
   const future = t => (t > now ? t : null);
   const epoch = /\|(\d{10})\b/.exec(text);
   const full = [quota?.fiveHour, quota?.weekly].filter(w => w?.usedPercent >= 95 && w.resetsAt).map(w => Date.parse(w.resetsAt)).filter(t => t > now);
   const at = (epoch && future(Number(epoch[1]) * 1000)) ?? waitTime(text, now) ?? (full.length ? Math.max(...full) : null) ?? nextClockTime(text, now);
-  return new Date(at ? at + 60_000 : now + RETRY_FALLBACK_MS).toISOString();
+  const momentary = inARow === 1 && (quota?.fiveHour || quota?.weekly) && MOMENTARY.test(text) && !A_LIMIT.test(text);
+  return new Date(at ? at + 60_000 : now + (momentary ? 60_000 : RETRY_FALLBACK_MS)).toISOString();
 }
 
 const NAMES = { codex: 'Codex', claude: 'Claude', agy: 'Antigravity' };

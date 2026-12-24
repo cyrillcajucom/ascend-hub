@@ -28,6 +28,7 @@ export class DeskChat {
     this.running = 0;
     this.waiting = [];
     this.coolingUntil = {}; // agent -> when its limit is over, in ms
+    this.limited = {}; // agent -> how often in a row it was refused
     actions.handOver = (id, text, sources) => this.receive(id, text, sources);
   }
 
@@ -293,7 +294,9 @@ export class DeskChat {
       const invocation = buildInvocation(agent, 'read', prompt, { cwd, settings: withModel(this.settings, agent, choice), outFile, subagents: false, chat: { files: Boolean(repo) } });
       const result = await this.runTurn(invocation, { cwd, timeoutMs: this.settings.timeouts.chat, signal: AbortSignal.any([signal, controller.signal]), onEvent });
       if (blocked) return { why: 'ran a command Hub does not allow' };
-      return result.ok ? { text: result.text } : { why: this.failure(agent, result, errors) };
+      if (!result.ok) return { why: this.failure(agent, result, errors) };
+      this.limited[agent] = 0;
+      return { text: result.text };
     } finally {
       rmSync(outFile, { force: true });
     }
@@ -304,7 +307,8 @@ export class DeskChat {
     const text = [...errors, result.stderr, result.error].filter(Boolean).join('\n');
     if (/\bENOENT\b|Cannot find module/.test(text)) return 'not installed';
     if (RATE_LIMITED.test(text)) {
-      this.coolingUntil[agent] = Date.parse(retryTime(text, this.quotaOf?.(agent), this.now()));
+      this.limited[agent] = (this.limited[agent] ?? 0) + 1;
+      this.coolingUntil[agent] = Date.parse(retryTime(text, this.quotaOf?.(agent), this.now(), this.limited[agent]));
       return 'at its limit';
     }
     if (result.code === 0) return 'gave no answer';
