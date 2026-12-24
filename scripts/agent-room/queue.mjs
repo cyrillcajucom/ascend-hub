@@ -19,11 +19,11 @@ function cleanBody(body) {
   return body;
 }
 
-// The next run after `after`: daily adds days, weekdays also skips Saturday and Sunday. Local time, like the owner's clock.
+// The next run after `after`: daily adds days, weekdays also skips Saturday and Sunday, weekly adds weeks. Local time, like the owner's clock.
 export function nextRun(schedule, after = Date.now()) {
   if (schedule.repeat === 'once') return null;
   const next = new Date(schedule.nextRun);
-  do next.setDate(next.getDate() + 1);
+  do next.setDate(next.getDate() + (schedule.repeat === 'weekly' ? 7 : 1));
   while (next.getTime() <= after || (schedule.repeat === 'weekdays' && (next.getDay() === 0 || next.getDay() === 6)));
   return next.toISOString();
 }
