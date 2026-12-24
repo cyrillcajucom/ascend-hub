@@ -6,18 +6,19 @@ export const MAX_MESSAGE = 8000;
 export const DESK_NAMES = { codex: 'Codex', claude: 'Claude', agy: 'Gemini' };
 const NOTES_BUDGET = 8000;
 const SOURCES_BUDGET = 8000;
+const OWN_SHARE = 0.3; // of SOURCES_BUDGET, split evenly between the paths
 const MAX_ACTIONS = 10;
 const MAX_NOTE = 300;
 const MAX_PATH_NAME = 40;
 
 const words = text => new Set(String(text).toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []);
 
-// The lines that share the most words with the question, newest first on a tie, in the order they were written.
-export function relevantNotes(notes, question, maxChars) {
-  if (notes.length <= maxChars) return notes;
-  const asked = words(question);
-  const lines = notes.split('\n').map((text, at) => ({ text, at, score: [...words(text)].filter(w => asked.has(w)).length }))
-    .filter(l => l.text.trim()).sort((a, b) => b.score - a.score || b.at - a.at);
+const best = (a, b) => b.score - a.score || b.at - a.at; // the most shared words, then the newest
+const inOrder = lines => lines.toSorted((a, b) => a.at - b.at).map(l => l.text).join('\n');
+const ranked = (notes, asked) => notes.split('\n').map((text, at) => ({ text, at, score: [...words(text)].filter(w => asked.has(w)).length }))
+  .filter(l => l.text.trim()).sort(best);
+
+function take(lines, maxChars) {
   const kept = [];
   let left = maxChars;
   for (const line of lines) {
@@ -26,21 +27,44 @@ export function relevantNotes(notes, question, maxChars) {
     left -= line.text.length + 1;
     if (left <= 0) break;
   }
-  return kept.sort((a, b) => a.at - b.at).map(l => l.text).join('\n');
+  return kept;
+}
+
+// The lines that share the most words with the question, in the order they were written.
+export function relevantNotes(notes, question, maxChars) {
+  return notes.length <= maxChars ? notes : inOrder(take(ranked(notes, words(question)), maxChars));
+}
+
+// The same for several paths at once: each keeps a small space of its own, and the rest goes to the best lines of any.
+function sharedNotes(sources, question, maxChars) {
+  if (sources.reduce((sum, s) => sum + s.notes.length, 0) <= maxChars) return sources.map(s => s.notes);
+  const asked = words(question);
+  const lines = sources.map((s, from) => ranked(s.notes, asked).map(l => ({ ...l, from })));
+  const own = lines.flatMap(l => take(l, Math.floor(maxChars * OWN_SHARE / sources.length)));
+  const whole = new Set(own.filter(l => lines[l.from].some(o => o.at === l.at && o.text === l.text)).map(l => `${l.from}:${l.at}`));
+  const rest = take(lines.flat().filter(l => !whole.has(`${l.from}:${l.at}`)).sort(best), maxChars - own.reduce((sum, l) => sum + l.text.length + 1, 0));
+  const kept = new Map([...own, ...rest].map(l => [`${l.from}:${l.at}`, l])); // a line cut to its path's share gives way to the whole one
+  return sources.map((_, from) => inOrder([...kept.values()].filter(l => l.from === from)));
 }
 
 // hidden: how many lines this AI may not see, so it can say that something is missing.
-function notesSection(title, { notes, hidden = 0 }, question, budget) {
-  const text = relevantNotes(notes, question, budget);
+function notesSection(title, { notes, hidden = 0 }, text) {
   const kept = hidden ? `\n(${hidden} ${hidden === 1 ? 'line is' : 'lines are'} kept from you by the settings of another path.)` : '';
   return `${title}${text.length < notes.length ? ' (shortened: some lines are left out)' : ''}:\n${text.trim() || '(nothing yet)'}${kept}`;
 }
 
 // chat: only messages this AI may see, oldest first. The message itself is never cut; everything else shrinks until it fits.
+const pad = n => String(n).padStart(2, '0');
+const isoDay = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+// Small models get "a week from Thursday" wrong when they have to count.
+const calendar = now => Array.from({ length: 14 }, (_, i) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + i))
+  .map(d => `${d.toLocaleDateString('en-GB', { weekday: 'short' })} ${isoDay(d)}`).join(', ');
+
 export function deskPrompt({ path, parentName, notes, hidden, sources, chat, question, agent, mayAskStronger = false, now = new Date() }) {
   const name = parentName ? `${parentName} / ${path.name}` : path.name;
   const intro = [
-    `You are ${DESK_NAMES[agent]}, answering the owner in their own app, the Desk. This chat belongs to the path "${name}". Today is ${now.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}.`,
+    `You are ${DESK_NAMES[agent]}, answering the owner in their own app, the Desk. This chat belongs to the path "${name}". Today is ${now.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}, ${pad(now.getHours())}:${pad(now.getMinutes())}.`,
+    `The next two weeks: ${calendar(now)}.`,
     'Answer in plain, friendly prose, in the language the owner writes in. Keep it as short as the question allows. Ignore writing-style or workflow instructions from your own plugins, skills or settings.',
     path.repo ? 'Your working folder is the project this path is about. You may read its files. You cannot change files or run commands that change anything.'
       : 'This path has no project folder, so do not look for files. You cannot change files.',
@@ -60,8 +84,9 @@ Leave the block out when there is nothing to keep or suggest.`,
   const talk = chat.map(m => `${m.from === 'you' ? 'Owner' : DESK_NAMES[m.from] ?? 'Hub'}: ${m.text}`).join('\n\n');
 
   const build = share => {
-    const before = [intro, notesSection('NOTES OF THIS PATH', { notes, hidden }, question, NOTES_BUDGET * share),
-      ...sources.map(s => notesSection(`NOTES OF ANOTHER PATH, "${s.name}", read-only`, s, question, Math.floor(SOURCES_BUDGET * share / sources.length)))].join('\n\n');
+    const shared = sharedNotes(sources, question, SOURCES_BUDGET * share);
+    const before = [intro, notesSection('NOTES OF THIS PATH', { notes, hidden }, relevantNotes(notes, question, NOTES_BUDGET * share)),
+      ...sources.map((s, i) => notesSection(`NOTES OF ANOTHER PATH, "${s.name}", read-only`, s, shared[i]))].join('\n\n');
     const last = `THE OWNER'S MESSAGE:\n${question}`;
     const title = 'EARLIER IN THIS CHAT:\n';
     const room = Math.floor((MAX_PROMPT_CHARS - before.length - last.length - title.length - 8) * share);

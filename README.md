@@ -261,7 +261,7 @@ Open **Desk** on the home page or in the Agent Room. It starts empty.
 6. **Project folder**: a folder the AIs may read when they answer in that path.
 7. **Show map**: every path, what belongs where, and what looks at what.
 
-**Which AI answers.** Leave the choice on *Auto*: a short, simple question goes to a small model, and a long one, or one that needs other paths or a project folder, to a stronger one. *Quick*, *Normal* and *Hard* choose the strength for one message. If an AI is at its limit, signed out or does not answer, the next allowed one takes over, and the line under the answer says so. Gemini starts every MCP server of your Antigravity setup for each answer, so it can take half a minute or more; the `models` setting changes who is asked first.
+**Which AI answers.** Leave the choice on *Auto*: a short, simple question goes to a small model, and a long one, or one that needs other paths or a project folder, to a stronger one. *Quick*, *Normal* and *Hard* choose the strength for one message. If an AI is at its limit, signed out or does not answer, the next allowed one takes over, and the line under the answer says so. Simple questions go to Codex first, then Claude, then Gemini: Gemini starts every MCP server of your Antigravity setup for each answer, so it can take half a minute or more. The `models` setting changes who is asked first. Claude answers without your own plugins, and it can only open files in a path that has a project folder.
 
 **Where it is kept.** Plain files in the brain folder (`D:\ascend-brain` by default), one folder per path: `path.json`, `notes.md` and `chat.jsonl`. Hub makes the folder when you add the first path, and saves each change to a local git history there. It never uploads that folder. Archived paths can be restored. A deleted path is gone from the Desk, but older versions stay in that local history. If Hub cannot save its last version there first, it deletes nothing and says why.
 
@@ -371,7 +371,7 @@ Optional overrides of the defaults in `scripts/agent-room/agents.mjs`:
 | --- | --- | --- |
 | `buildsRoot` | `D:\ascend-builds` | Where new projects and session worktrees are created. Also set by `ASCEND_BUILDS_ROOT`. |
 | `brainRoot` | `D:\ascend-brain` | Where the Desk keeps its paths, notes and chats. Also set by `ASCEND_BRAIN_ROOT`. |
-| `models` | see `scripts/agent-room/models.mjs` | The models the Desk uses, per level. The AIs you name are asked first, in your order: `{ "quick": { "codex": { "model": "gpt-5.6-luna", "effort": "low" } } }` asks Codex first for simple questions. |
+| `models` | see `scripts/agent-room/models.mjs` | The models the Desk uses, per level. The AIs you name are asked first, in your order: `{ "quick": { "agy": { "model": "gemini-4-hydrogen-low" } } }` asks Gemini first for simple questions. |
 | `debateFolders` | the three Ascend repos | Folders that debates may read and repo sessions may branch from. A path on the Desk can use the same folders. |
 | `checks` | per repo | Suggested check command for each repo. |
 | `timeouts` | chat 3 min, build 15 min, debate 10 min, check 15 min | Time limit per agent turn or check run, in milliseconds, from 1,000 to 14,400,000 (4 hours). A value outside that range keeps its default and the room logs a warning. |

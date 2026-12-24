@@ -41,6 +41,35 @@ test('the prompt says who and where the AI is, and what it may do', () => {
   assert.match(deskPrompt({ ...base, parentName: null }), /path "Tasks"/);
 });
 
+test('with fifteen paths, everything about the question still reaches the AI', () => {
+  const filler = i => Array.from({ length: 40 }, (_, k) => `- other matter ${i} ${k} ${'word '.repeat(16)}`);
+  const facts = Array.from({ length: 10 }, (_, k) => `- lantern fact ${k} ${'word '.repeat(12)}`);
+  const sources = Array.from({ length: 15 }, (_, i) => ({ name: `P${i}`, hidden: 0, notes: [...filler(i), ...(i === 4 ? facts : [])].join('\n') }));
+  const prompt = deskPrompt({ ...base, sources, question: 'How far is lantern?' });
+  assert.equal(facts.filter(f => prompt.includes(f.trim())).length, 10);
+  for (const s of sources) assert.match(prompt, new RegExp(`"${s.name}"`));
+});
+
+test('a question that matches nothing still shows some notes of every path', () => {
+  const sources = Array.from({ length: 8 }, (_, i) => ({ name: `P${i}`, notes: Array.from({ length: 60 }, (_, k) => `- path${i} line ${k} ${'word '.repeat(10)}`).join('\n') }));
+  const prompt = deskPrompt({ ...base, sources, question: 'Hello?' });
+  for (let i = 0; i < 8; i++) assert.match(prompt, new RegExp(`- path${i} line \\d+ word`));
+});
+
+test('a long line that matches the question is not cut to its path\'s small share', () => {
+  const long = `- lantern ${'detail '.repeat(100)}end`;
+  const sources = Array.from({ length: 15 }, (_, i) => ({ name: `P${i}`, notes: [`- filler ${'word '.repeat(150)}`, i === 3 ? long : `- other ${'word '.repeat(150)}`].join('\n') }));
+  assert.ok(deskPrompt({ ...base, sources, question: 'Where is the lantern?' }).includes(long));
+});
+
+test('the AI is told the time and the dates of the next two weeks', () => {
+  const prompt = deskPrompt({ ...base, now: new Date(2026, 11, 24, 8, 5) });
+  assert.match(prompt, /Thursday,? 24 December 2026, 08:05/);
+  assert.match(prompt, /Thu 2026-12-24, Fri 2026-12-25/);
+  assert.match(prompt, /Wed 2027-01-06/);
+  assert.doesNotMatch(prompt, /2027-01-07/);
+});
+
 test('when space runs out the oldest chat goes first', () => {
   const chat = Array.from({ length: 60 }, (_, i) => ({ from: i % 2 ? 'codex' : 'you', text: `message ${i} ${'x'.repeat(900)}` }));
   const prompt = deskPrompt({ ...base, chat });

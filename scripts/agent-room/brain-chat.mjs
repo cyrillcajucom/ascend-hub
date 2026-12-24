@@ -171,7 +171,7 @@ export class DeskChat {
       }
     };
     try {
-      const invocation = buildInvocation(agent, 'read', prompt, { cwd, settings: withModel(this.settings, agent, choice), outFile, subagents: false });
+      const invocation = buildInvocation(agent, 'read', prompt, { cwd, settings: withModel(this.settings, agent, choice), outFile, subagents: false, chat: { files: Boolean(path.repo) } });
       const result = await this.runTurn(invocation, { cwd, timeoutMs: this.settings.timeouts.chat, signal: AbortSignal.any([signal, controller.signal]), onEvent });
       if (blocked) return { why: 'ran a command Hub does not allow' };
       if (!result.ok) return { why: this.failure(agent, result, errors) };

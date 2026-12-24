@@ -4,7 +4,7 @@ import { fullness, NEAR_FULL } from './quota.mjs';
 // How strong an answer a message needs, and which model gives it. Key order is the order to try.
 export const LEVELS = ['quick', 'normal', 'hard'];
 export const DEFAULT_MODELS = {
-  quick: { agy: { model: 'gemini-4-hydrogen-low' }, claude: { model: 'haiku' }, codex: { model: 'gpt-5.6-luna', effort: 'low' } },
+  quick: { codex: { model: 'gpt-5.6-luna', effort: 'low' }, claude: { model: 'haiku' }, agy: { model: 'gemini-4-hydrogen-low' } },
   normal: { claude: { model: 'sonnet' }, codex: { model: 'gpt-6-astra', effort: 'low' }, agy: { model: 'gemini-4-neon-medium' } },
   hard: { claude: { model: 'opus' }, codex: { model: 'gpt-6-astra', effort: 'high' }, agy: { model: 'gemini-4-carbon-high' } },
 };

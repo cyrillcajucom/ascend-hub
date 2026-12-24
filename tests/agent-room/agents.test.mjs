@@ -124,6 +124,25 @@ test('runTurn streams Codex events but still reads its reply from the -o file', 
   assert.deepEqual(events.map(e => `${e.type}:${e.item?.tool}`), ['item.started:wait', 'item.completed:wait']);
 });
 
+test('a Desk turn of Claude loads none of the owner\'s plugins, and no tools without a project folder', () => {
+  const args = chat => buildInvocation('claude', 'read', 'hi', { cwd: 'D:\\x', settings: defaultSettings({}), subagents: false, chat }).args;
+  const value = (list, flag) => list[list.indexOf(flag) + 1];
+  assert.equal(value(args({ files: false }), '--tools'), '');
+  assert.equal(value(args({ files: true }), '--tools'), 'Read,Grep,Glob');
+  assert.equal(value(args({ files: true }), '--permission-mode'), 'default');
+  for (const flag of ['--safe-mode', '--no-session-persistence']) assert.ok(args({ files: false }).includes(flag), flag);
+  assert.ok(!args(undefined).includes('--safe-mode'), 'build sessions stay as they are');
+});
+
+test('a Desk turn is not kept in Codex\'s history, and Gemini reads no slash commands in it', () => {
+  const args = (agent, chat) => buildInvocation(agent, 'read', 'hi', { cwd: 'D:\\x', settings: defaultSettings({}), outFile: 'D:\\o.txt', chat }).args;
+  assert.ok(args('codex', { files: false }).includes('--ephemeral'));
+  assert.equal(args('codex', { files: false }).at(-1), '-', 'the prompt still comes from stdin');
+  assert.ok(args('agy', { files: false }).includes('--disable-slash-commands'));
+  assert.ok(!args('codex').includes('--ephemeral'));
+  assert.ok(!args('agy').includes('--disable-slash-commands'));
+});
+
 test('a turn can set the model and the effort', () => {
   const s = defaultSettings({ APPDATA: 'C:\\A', LOCALAPPDATA: 'C:\\L' });
   const opts = settings => ({ cwd: 'D:\\p', settings, outFile: 'D:\\o.txt' });

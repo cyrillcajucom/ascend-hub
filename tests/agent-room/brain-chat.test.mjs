@@ -26,13 +26,14 @@ function desk(respond, options = {}) {
 
 const actions = (...list) => ({ text: json({ actions: list }) });
 const LIMIT = { event: 'result', result: { status: 'ERROR', error: '429 Individual quota reached. Resets in 22m40s' } };
+const CODEX_LIMIT = { type: 'turn.failed', error: { message: '429 Too Many Requests' } };
 
 test('a path answers, keeps its own note and changes no other path', async () => {
   const { chat, brain, tasks, snapshot, ask } = desk(() => actions({ type: 'note', text: 'Report is due Friday' }));
   const before = snapshot(p => p.id !== tasks.id);
   const answer = await ask(tasks, 'The report is due Friday');
-  assert.equal(answer.from, 'agy');
-  assert.deepEqual([answer.level, answer.auto, answer.model], ['quick', true, 'gemini-4-hydrogen-low']);
+  assert.equal(answer.from, 'codex');
+  assert.deepEqual([answer.level, answer.auto, answer.model], ['quick', true, 'gpt-5.6-luna']);
   assert.match(brain.notes(tasks.id).text, /- Report is due Friday/);
   assert.deepEqual(snapshot(p => p.id !== tasks.id), before);
   assert.equal(chat.act(tasks.id, { message: answer.id, n: 1, do: 'undo' }).actions[0].state, 'undone');
@@ -47,20 +48,20 @@ test('the next turn sees the notes and the chat so far, and the question only on
   const { prompt } = calls.at(-1);
   assert.match(prompt, /- Likes tea/);
   assert.match(prompt, /Owner: First\?/);
-  assert.match(prompt, /Gemini: one/);
+  assert.match(prompt, /Codex: one/);
   assert.equal(prompt.split('Second?').length, 2);
 });
 
 test('when an AI is at its limit the next one answers, and the first is tried last for a while', async () => {
   const { brain, tasks, calls, ask } = desk(({ agent, emit }) => {
-    if (agent !== 'agy') return { text: 'hi' };
-    emit(LIMIT);
+    if (agent !== 'codex') return { text: 'hi' };
+    emit(CODEX_LIMIT);
     return { ok: false };
   });
   await ask(tasks, 'one');
   await ask(tasks, 'two');
-  assert.deepEqual(calls.map(c => c.agent), ['agy', 'claude', 'claude']);
-  assert.deepEqual(brain.chat(tasks.id)[1].tried, [{ agent: 'agy', model: 'gemini-4-hydrogen-low', why: 'at its limit' }]);
+  assert.deepEqual(calls.map(c => c.agent), ['codex', 'claude', 'claude']);
+  assert.deepEqual(brain.chat(tasks.id)[1].tried, [{ agent: 'codex', model: 'gpt-5.6-luna', why: 'at its limit' }]);
 });
 
 test('no AI allowed by every path means no AI is run', async () => {
@@ -110,10 +111,10 @@ test('a note that came from a private path is not shown to an AI that path refus
   assert.deepEqual(seen(), [['claude', true], ['codex', false], ['agy', false]]);
   await ask(projects, 'hi', 'quick');
   assert.match(calls[0].prompt, /1 line is kept from you/);
-  assert.deepEqual(seen(), [['agy', false]]);
+  assert.deepEqual(seen(), [['codex', false]]);
   await ask(projects, 'repeat it', 'normal');
   await ask(projects, 'and now?', 'quick');
-  assert.deepEqual(seen(), [['claude', true], ['agy', false]], 'an answer drawn from such a note is just as private');
+  assert.deepEqual(seen(), [['claude', true], ['codex', false]], 'an answer drawn from such a note is just as private');
 
   brain.update(hub.id, { looks: [] });
   await ask(hub, 'fail', 'normal');
@@ -125,7 +126,7 @@ test('a note that came from a private path is not shown to an AI that path refus
 
   brain.writeNotes(hub.id, '- The code was SECRET', brain.notes(hub.id).version);
   await ask(hub, 'hi', 'quick');
-  assert.deepEqual(seen(), [['agy', true]], 'a line the owner rewrote is the owner\'s own');
+  assert.deepEqual(seen(), [['codex', true]], 'a line the owner rewrote is the owner\'s own');
 });
 
 test('notes learned from a path open to every AI outlive that path', async () => {
@@ -172,7 +173,7 @@ test('two turns run at once, a third waits, one path takes one at a time', async
   await new Promise(r => setImmediate(r));
   assert.equal(calls.length, 2);
   assert.equal(chat.thinking(hub.id).agent, null);
-  assert.equal(chat.thinking(tasks.id).agent, 'agy');
+  assert.equal(chat.thinking(tasks.id).agent, 'codex');
   assert.equal(chat.busy, true);
   gate.resolve();
   await Promise.all([work, tasks, hub].map(p => chat.settled(p.id)));
@@ -215,14 +216,14 @@ test('a missing CLI, a timeout and an empty answer each move on to the next AI',
   const result = { ok: false, text: '', stderr: '', error: null, code: 1, timedOut: false, aborted: false, durationMs: 1 };
   const answers = { agy: { ...result, error: 'spawn agy.exe ENOENT', code: null }, claude: { ...result, timedOut: true }, codex: { ...result, ok: true, text: '```json\n{"actions": []}\n```' } };
   const { tasks, ask } = desk(null, { room: { runTurn: async invocation => answers[invocation.command.replace('fake-', '')] } });
-  assert.deepEqual((await ask(tasks, 'hi')).tried.map(t => t.why), ['not installed', 'timed out', 'gave no answer']);
+  assert.deepEqual((await ask(tasks, 'hi')).tried.map(t => t.why), ['gave no answer', 'timed out', 'not installed']);
 });
 
 test('in Auto a quick model may hand over to a stronger one, once', async () => {
-  const { calls, tasks, ask } = desk(({ args }) => (args.includes('gemini-4-hydrogen-low') ? { text: json({ stronger: true }) } : { text: 'thought about it' }));
+  const { calls, tasks, ask } = desk(({ args }) => (args.includes('gpt-5.6-luna') ? { text: json({ stronger: true }) } : { text: 'thought about it' }));
   const answer = await ask(tasks, 'Is this hard?');
   assert.deepEqual([answer.text, answer.from, answer.level], ['thought about it', 'claude', 'normal']);
-  assert.deepEqual(answer.tried, [{ agent: 'agy', model: 'gemini-4-hydrogen-low', why: 'asked for a stronger model' }]);
+  assert.deepEqual(answer.tried, [{ agent: 'codex', model: 'gpt-5.6-luna', why: 'asked for a stronger model' }]);
   assert.match(calls[0].prompt, /"stronger": true/);
   assert.doesNotMatch(calls[1].prompt, /"stronger": true/);
 });
@@ -283,6 +284,8 @@ test('an AI works in the path\'s project, or in an empty folder, never in the br
   assert.deepEqual(calls.map(c => c.cwd), [repo, join(settings.buildsRoot, '.desk')]);
   assert.ok(existsSync(calls[1].cwd));
   assert.deepEqual(calls.map(c => c.mode), ['read', 'read']);
+  for (const p of [hub, tasks]) await ask(p, 'hi', 'normal');
+  assert.deepEqual(calls.splice(2).map(c => c.args[c.args.indexOf('--tools') + 1]), ['Read,Grep,Glob', ''], 'only a path with a project folder can open files');
   settings.buildsRoot = join(settings.buildsRoot, 'moved');
   const gone = await ask(hub, 'still?');
   assert.equal(gone.failed, true);
@@ -292,8 +295,8 @@ test('an AI works in the path\'s project, or in an empty folder, never in the br
 
 test('an AI that runs a forbidden command is stopped and the next one answers', async () => {
   const { tasks, ask } = desk(({ agent, emit, signal }) => {
-    if (agent !== 'agy') return { text: 'fine' };
-    emit({ event: 'step_update', step_update: { step_type: 'tool', tool_info: { parameters: { CommandLine: 'git push' } } } });
+    if (agent !== 'codex') return { text: 'fine' };
+    emit({ type: 'item.started', item: { type: 'command_execution', command: 'git push' } });
     return signal.aborted ? { aborted: true } : { text: 'pushed' };
   });
   const answer = await ask(tasks, 'hi');

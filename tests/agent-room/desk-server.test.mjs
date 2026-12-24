@@ -42,7 +42,7 @@ test('add two paths, chat in one, and find everything again after a restart', as
   assert.equal(asked.status, 202);
   assert.equal(asked.body.message.from, 'you');
   const open = await answered(tasks.id);
-  assert.deepEqual(open.messages.map(m => m.from), ['you', 'agy']);
+  assert.deepEqual(open.messages.map(m => m.from), ['you', 'codex']);
   assert.equal(open.notes.text, '- Report is due Friday\n');
   assert.deepEqual(open.readers, ['codex', 'claude', 'agy']);
   const list = (await call('GET', '/desk')).body.paths;

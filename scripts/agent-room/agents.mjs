@@ -68,7 +68,9 @@ export function mergeSettings(base, override = {}, warn = console.warn) {
 
 // connectors: the session's MCP servers (see connectors.mjs); Antigravity cannot take them per turn.
 // addDirs: other folders a read turn may look at (a session's other repo worktrees).
-export function buildInvocation(agentId, mode, prompt, { cwd, settings, outFile, subagents = true, connectors = [], addDirs = [] }) {
+// chat: a Desk turn. It runs without the owner's plugins, leaves nothing in the CLI's own history, and Claude can only
+// open files when the path has a project folder (chat.files).
+export function buildInvocation(agentId, mode, prompt, { cwd, settings, outFile, subagents = true, connectors = [], addDirs = [], chat }) {
   const agent = settings.agents[agentId];
   if (!agent) throw roomError('AGENT_UNKNOWN', String(agentId));
   if (mode !== 'read' && mode !== 'edit') throw roomError('MODE_INVALID', String(mode));
@@ -77,7 +79,7 @@ export function buildInvocation(agentId, mode, prompt, { cwd, settings, outFile,
     // Codex has no working switch for sub-agents (--disable multi_agent still spawned them in the spike).
     return {
       command: agent.command,
-      args: [...agent.prefixArgs, 'exec', '-m', agent.model, ...(agent.effort ? ['-c', `model_reasoning_effort=${agent.effort}`] : []), '--sandbox', edit ? 'workspace-write' : 'read-only', '--skip-git-repo-check', '--json', '-C', cwd, '-o', outFile,
+      args: [...agent.prefixArgs, 'exec', '-m', agent.model, ...(agent.effort ? ['-c', `model_reasoning_effort=${agent.effort}`] : []), '--sandbox', edit ? 'workspace-write' : 'read-only', '--skip-git-repo-check', ...(chat ? ['--ephemeral'] : []), '--json', '-C', cwd, '-o', outFile,
         ...codexMcp(connectors, settings.envFile), '-'],
       stdin: prompt,
       outFile,
@@ -89,10 +91,11 @@ export function buildInvocation(agentId, mode, prompt, { cwd, settings, outFile,
     const allowed = [...(edit ? CLAUDE_ALLOWED_TOOLS : []), ...mcp.allowed];
     // Plan mode refuses every MCP tool, so a read turn with connectors runs in default mode: headless, that still
     // refuses edits and commands, and the session's servers are allowed by name.
-    const permission = edit ? 'acceptEdits' : mcp.allowed.length ? 'default' : 'plan';
+    const permission = edit ? 'acceptEdits' : mcp.allowed.length || chat ? 'default' : 'plan';
     return {
       command: agent.command,
       args: [...agent.prefixArgs, '-p', ...(agent.model ? ['--model', agent.model] : []), '--output-format', 'stream-json', '--verbose', '--permission-mode', permission,
+        ...(chat ? ['--safe-mode', '--no-session-persistence', '--tools', chat.files ? 'Read,Grep,Glob' : ''] : []),
         '--disallowedTools', 'PowerShell', ...(subagents ? [] : ['Agent']), ...(allowed.length ? ['--allowedTools', ...allowed] : []), ...mcp.args,
         ...addDirs.flatMap(d => ['--add-dir', d])],
       stdin: prompt,
@@ -101,7 +104,7 @@ export function buildInvocation(agentId, mode, prompt, { cwd, settings, outFile,
     };
   }
   // agy does not read the prompt from stdin; it must be attached to --print. Its stream-json carries tool calls and the reply.
-  return { command: agent.command, args: [...agent.prefixArgs, '--mode', edit ? 'accept-edits' : 'plan', '--output-format', 'stream-json', ...addDirs.map(d => `--add-dir=${d}`), ...(agent.model ? ['--model', agent.model] : []), `--print=${prompt}`], stdin: null, outFile: null, stream: 'agy' };
+  return { command: agent.command, args: [...agent.prefixArgs, '--mode', edit ? 'accept-edits' : 'plan', '--output-format', 'stream-json', ...(chat ? ['--disable-slash-commands'] : []), ...addDirs.map(d => `--add-dir=${d}`), ...(agent.model ? ['--model', agent.model] : []), `--print=${prompt}`], stdin: null, outFile: null, stream: 'agy' };
 }
 
 export function killTree(child) {
