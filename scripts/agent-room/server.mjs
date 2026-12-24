@@ -15,6 +15,7 @@ import { connectorList } from './connectors.mjs';
 import { AGENT_IDS } from './parse.mjs';
 import { listDebateFolders, listRepos, resolveRepo, roomDataDir, roomError } from './paths.mjs';
 import { finishWorktree, producedBlob, producedFiles, producedZip, projectFile, projectFiles, rootCommit, suggestCheck } from './project.mjs';
+import { PAGE_POLICY, projectHtml } from './page-html.mjs';
 import { describeProject, editItem, listProjects, pageView } from './project-page.mjs';
 import { AGENT_NAMES } from './prompts.mjs';
 import { claudeQuota, fullness, latestCodexQuota, quotaWarning, readAgyQuota } from './quota.mjs';
@@ -366,9 +367,9 @@ export async function startRoomServer({ dataDir, settings, runTurn: runCli = rea
       res.end(JSON.stringify(body));
     };
     // A file download; the name is sent both plain (ASCII only) and RFC 5987-encoded.
-    const sendBytes = (bytes, type, name, inline = false) => {
+    const sendBytes = (bytes, type, name, inline = false, more = {}) => {
       const plain = name.replace(/[^\x20-\x7e]|["\\]/g, '_');
-      res.writeHead(200, { 'content-type': type, 'content-length': bytes.length, 'cache-control': 'no-store',
+      res.writeHead(200, { ...more, 'content-type': type, 'content-length': bytes.length, 'cache-control': 'no-store',
         'content-disposition': `${inline ? 'inline' : 'attachment'}; filename="${plain}"; filename*=UTF-8''${encodeURIComponent(name)}` });
       res.end(bytes);
     };
@@ -525,11 +526,16 @@ export async function startRoomServer({ dataDir, settings, runTurn: runCli = rea
         if (shown(state, dataDir).wentWrong?.kept) keepCase({ dataDir, dir, state });
         return send(200, { why: state.why });
       }
-      const project = /^(GET|POST) \/projects(?:\/([^/]+))?(\/describe)?$/.exec(route);
-      if (project && (project[1] === 'GET' ? !project[3] : project[2])) {
+      const project = /^(GET|POST) \/projects(?:\/([^/]+))?(\/describe|\/page)?$/.exec(route);
+      if (project && (project[1] === 'GET' ? project[3] !== '/describe' : project[2] && project[3] !== '/page')) {
         const [, method, key, more] = project;
         const folders = listDebateFolders(settings);
         if (!key) return send(200, { projects: listProjects(dataDir, folders) });
+        if (more === '/page') {
+          const view = pageView(dataDir, key, folders);
+          const save = new URL(req.url, 'http://room').searchParams.get('save') === '1';
+          return sendBytes(Buffer.from(projectHtml(view, { now: now() })), 'text/html; charset=utf-8', `${view.name}.html`, !save, { 'content-security-policy': PAGE_POLICY, 'x-content-type-options': 'nosniff' });
+        }
         if (more) describe(key);
         else if (method === 'POST') editItem(dataDir, key, body);
         return send(more ? 202 : 200, { page: pageView(dataDir, key, folders), describing: describing === key, error: failed[key] ?? null });

@@ -1,5 +1,6 @@
 import { EXECUTIVE } from './brain.mjs';
 import { listDebateFolders, roomError } from './paths.mjs';
+import { projectKey } from './project-page.mjs';
 
 const PATHS = /^\/desk\/paths\/([a-z0-9-]+)(?:\/(notes|chat|retry|act|items|delete))?$/;
 const MAX_MESSAGES = 200;
@@ -49,6 +50,7 @@ export function deskRoute({ brain, desk, settings, tasks, reminders, trackers, b
       notes: brain.notes(id), messages: brain.chat(id).slice(-MAX_MESSAGES), thinking: desk.thinking(id),
       tasks: read(() => tasks.list(id)), reminders: read(() => reminders.list().filter(r => r.path === id)),
       tracker: tracker && { kind: tracker, today: read(() => trackers.today(id, tracker, now)), recent: read(() => trackers.recent(id, tracker)), problem: trackers.problem(tracker) }, problems,
+      page: path.repo ? projectKey({ projectDir: path.repo }) : null,
     } };
   }
   if (method !== 'POST') return null;

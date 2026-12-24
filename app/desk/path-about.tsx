@@ -123,6 +123,7 @@ export function PathAbout({ open, paths, folders, draft, onDraft, change, change
           <NativeSelectOption value="">none</NativeSelectOption>
           {[...new Set([...(path.repo ? [path.repo] : []), ...folders])].map(f => <NativeSelectOption key={f} value={f}>{f}</NativeSelectOption>)}
         </NativeSelect>
+        {open.page && <a className="desk-link" href={`/api/room/projects/${open.page}/page`} target="_blank" rel="noopener">Open the project page</a>}
         <p className="agent-room-hint">The AIs can read the files in it when they answer here. They cannot change them.</p>
       </SideSection>
       <SideSection title="Name and archive" value={path.name}>

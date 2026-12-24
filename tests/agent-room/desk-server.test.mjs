@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { projectKey } from '../../scripts/agent-room/project-page.mjs';
 import { startRoomServer } from '../../scripts/agent-room/server.mjs';
 import { readJson } from '../../scripts/agent-room/store.mjs';
 import { fakeRunTurn, json, tempRoom, testSettings } from './helpers.mjs';
@@ -146,6 +147,7 @@ test('project folders to choose from are the allowed ones', async t => {
   const work = await make({ name: 'Work' });
   assert.equal((await call('POST', `/desk/paths/${work.id}`, { repo: site })).body.path.repo, site);
   assert.equal((await call('POST', `/desk/paths/${work.id}`, { repo: temp.dataDir })).body.error, 'FOLDER_NOT_ALLOWED');
+  assert.equal((await call('GET', `/desk/paths/${work.id}`)).body.page, projectKey({ projectDir: site }), 'it links to the page of its project');
 });
 
 test('a reminder set in Tasks reaches the Executive, the tray and the phone on time, once', async t => {

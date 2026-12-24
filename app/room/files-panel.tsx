@@ -5,9 +5,9 @@ import { fileTree, formatBytes, type FileNode } from "./files-view";
 type Listing = { dir: string; files: string[]; more: number };
 type Opened = { path: string; size: number; text?: string; binary?: boolean; tooLarge?: boolean; error?: string };
 
-async function getJson<T>(url: string): Promise<{ data?: T; error?: string }> {
+export async function getJson<T>(url: string, init: RequestInit = {}): Promise<{ data?: T; error?: string }> {
   try {
-    const res = await fetch(url, { cache: "no-store" });
+    const res = await fetch(url, { cache: "no-store", ...init });
     const data = await res.json() as T & { error?: string; message?: string };
     return res.ok ? { data } : { error: data.message ?? data.error ?? `Request failed (${res.status})` };
   } catch {

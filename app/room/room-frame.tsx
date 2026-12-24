@@ -9,6 +9,7 @@ import { NativeSelect, NativeSelectOption } from "@/components/neo/native-select
 import { useNow } from "../status/use-now";
 import { LimitsBars, RefreshLimits, useLimits } from "./limits-panel";
 import { limitsView } from "./limits-view";
+import { ProjectsPanel } from "./projects-panel";
 import { THEMES, type ThemeId } from "./theme";
 import { Markdown } from "./markdown";
 import { SideSection, StageSteps, TEMPLATE_LABELS, Transcript, type Act } from "./room-parts";
@@ -32,9 +33,9 @@ export type HistoryItem = { id: string; mode: "build" | "debate"; project: strin
 const historyState = (stage: Stage) => (TERMINAL_STAGES.includes(stage) ? stage : stage.startsWith("gate-") ? "waiting for you" : "running");
 
 // The left column: back to the shelf, a new session, past sessions, and the sound switch.
-export function RoomSidebar({ history, query, onQuery, searching, activeId, running, onNew, onOpen, soundOn, onToggleSound, theme, onTheme }: {
+export function RoomSidebar({ history, query, onQuery, searching, activeId, running, onNew, onOpen, soundOn, onToggleSound, theme, onTheme, stage }: {
   history: HistoryItem[]; query: string; onQuery: (q: string) => void; searching: boolean; activeId: string | null; running: boolean; onNew: () => void; onOpen: (id: string) => void; soundOn: boolean; onToggleSound: () => void;
-  theme: ThemeId; onTheme: (id: ThemeId) => void;
+  theme: ThemeId; onTheme: (id: ThemeId) => void; stage?: string;
 }) {
   return (
     <aside className="room-left" aria-label="Sessions">
@@ -61,6 +62,7 @@ export function RoomSidebar({ history, query, onQuery, searching, activeId, runn
         ))}
         {history.length === 0 && <li className="room-history-empty">{searching ? "No matching sessions." : "No sessions yet."}</li>}
       </ul>
+      <ProjectsPanel stage={stage} />
       <label className="room-theme">
         Theme
         <NativeSelect size="sm" aria-label="Theme" value={theme} onChange={e => onTheme(e.target.value as ThemeId)}>

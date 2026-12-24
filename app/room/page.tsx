@@ -186,7 +186,7 @@ export default function RoomPage() {
 
   return (
     <main className="agent-room room-app" data-theme={theme}>
-      <RoomSidebar history={history} query={query} onQuery={setQuery} searching={searching} activeId={session?.id ?? null} running={liveRunning} onNew={newSession} onOpen={openSession} soundOn={soundOn} onToggleSound={toggleSound} theme={theme} onTheme={themePref.set} />
+      <RoomSidebar history={history} query={query} onQuery={setQuery} searching={searching} activeId={session?.id ?? null} running={liveRunning} onNew={newSession} onOpen={openSession} soundOn={soundOn} onToggleSound={toggleSound} theme={theme} onTheme={themePref.set} stage={session?.stage} />
       <section className="room-center" aria-label="Room">
         <TopBar session={session} view={view} running={running} act={act} />
         {/* Phones: the Now card and any approval come before the room (the right column stacks below it). */}

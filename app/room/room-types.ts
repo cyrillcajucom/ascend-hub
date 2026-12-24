@@ -8,6 +8,7 @@ export const DEFAULT_ROLES: Roles = { orchestrator: "codex", coders: ["claude", 
 
 export type Stage = "discuss" | "roles" | "gate-roles" | "plan" | "gate-plan" | "build" | "gate-race" | "finish" | "docs" | "gate-result"
   | "opening" | "critique" | "verdict" | "done" | "rejected" | "stopped";
+export type PageLine = { text: string; files: string[] };
 export type SessionMode = "build" | "debate";
 export const TERMINAL_STAGES: Stage[] = ["done", "rejected", "stopped"];
 export const BOARD_STAGES: Stage[] = ["build", "gate-race", "finish", "docs", "gate-result", "done", "rejected", "stopped"];
@@ -107,6 +108,8 @@ export type SessionView = {
   pr?: { number: number; title: string; url: string; base: string; head: string; posted: string | null };
   raceTask?: number;
   // What the room did about docs this build made wrong: one line, what is still wrong, and a commit for each folder where something changed.
+  // What this build puts on the project's page once it is approved; dropped: claims that no changed file shows.
+  page?: { added: PageLine[]; changed: PageLine[]; removed: PageLine[]; problems: PageLine[]; fixed: string[]; dropped: string[] };
   docs?: { note?: string; report?: string[]; commits?: Record<string, string> };
   skillProposal?: { name: string; description: string; body: string } | null;
   attention?: { kind: "gate" | "pause" | "question"; n?: number; task?: number; gate?: "roles" | "plan" | "race" | "result"; summary: string; options: string[]; decisions: string[]; memory?: string[] } | null;

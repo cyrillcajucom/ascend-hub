@@ -39,4 +39,5 @@ export type Notes = { text: string; version: string };
 export type OpenPath = {
   path: PathInfo; sources: { id: string; name: string }[]; readers: AgentId[]; notes: Notes; messages: DeskMessage[]; thinking: Thinking | null;
   tasks: Task[]; reminders: Reminder[]; tracker: Tracker | null; problems: string[];
+  page: string | null; // the key of its project's page
 };

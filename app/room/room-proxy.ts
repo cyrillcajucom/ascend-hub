@@ -34,14 +34,24 @@ export function deskPath(url: string): string | null {
   return DESK_PATH.test(path) ? path : null;
 }
 
+// The same for the project pages: the list, one project, its page as HTML, and the wish to have it described.
+const PROJECT_PATH = /^\/projects(?:\/[A-Za-z0-9._-]{1,60}-[0-9a-f]{6}(?:\/(?:page|describe))?)?$/;
+export function projectPath(url: string): string | null {
+  const { pathname } = new URL(url);
+  const path = pathname.startsWith("/api/room/") ? pathname.slice("/api/room".length) : "";
+  return PROJECT_PATH.test(path) ? path : null;
+}
+
 // A download from the room passed through as bytes, keeping its type and file name; errors stay JSON.
 export async function forwardFileFromRoom(path: string, timeoutMs = 60_000, conn = roomConnection()): Promise<Response> {
   if (!conn) return Response.json({ online: false, reason: "ASCEND_ROOM_TOKEN is not set in .env.local" }, { status: 503, headers: NO_STORE });
   try {
     const res = await fetch(`http://127.0.0.1:${conn.port}${path}`, { headers: { authorization: `Bearer ${conn.token}`, "x-ascend-viewer": "1" }, signal: AbortSignal.timeout(timeoutMs), cache: "no-store" });
-    const headers: Record<string, string> = { "cache-control": "no-store", "content-type": res.headers.get("content-type") ?? "application/octet-stream" };
+    const headers: Record<string, string> = { "cache-control": "no-store", "x-content-type-options": "nosniff", "content-type": res.headers.get("content-type") ?? "application/octet-stream" };
     const disposition = res.headers.get("content-disposition");
     if (disposition) headers["content-disposition"] = disposition;
+    const policy = res.headers.get("content-security-policy");
+    if (policy) headers["content-security-policy"] = policy;
     return new Response(await res.arrayBuffer(), { status: res.status, headers });
   } catch {
     return Response.json({ online: false }, { status: 503, headers: NO_STORE });

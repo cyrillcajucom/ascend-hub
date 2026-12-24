@@ -841,6 +841,20 @@ function DocsChecked({ docs }: { docs: SessionView["docs"] }) {
   );
 }
 
+// What goes on the project's page with the owner's yes, and what Hub left out because no file of this build shows it.
+function PageChanges({ page }: { page: SessionView["page"] }) {
+  if (!page) return null;
+  const rows = ([["New", page.added], ["Changed", page.changed], ["Removed", page.removed], ["Problem", page.problems]] as const).flatMap(([word, lines]) => lines.map(l => ({ word, text: l.text })));
+  return (
+    <details className="agent-room-docs" open>
+      <summary><strong>Goes on the project page</strong></summary>
+      {rows.length > 0 ? <ul>{rows.map(r => <li key={`${r.word} ${r.text}`}><b>{r.word}:</b> {r.text}</li>)}</ul> : <p>Nothing new to see or do.</p>}
+      {page.fixed.length > 0 && <p>{page.fixed.length === 1 ? "One known problem is" : `${page.fixed.length} known problems are`} solved.</p>}
+      {page.dropped.length > 0 && <p><b>Left out, because no file of this build shows it:</b> {page.dropped.join(" ")}</p>}
+    </details>
+  );
+}
+
 // Notes the orchestrator proposes for project memory; only the ticked (and possibly edited) ones are kept.
 function MemoryPicker({ proposal, onChange }: { proposal: string[]; onChange: (notes: string[]) => void }) {
   const [notes, setNotes] = useState(() => proposal.map(text => ({ text, keep: true })));
@@ -950,6 +964,7 @@ function GateBarInner({ session, act }: { session: SessionView; act: Act }) {
         <p>Branch <code>{branch}</code> of <code>{dir}</code>{session.extraRepos?.map(e => <span key={e.id}>, and of <code>{e.dir}</code>{e.finished ? ` (${e.finished === "merge" ? "merged" : e.finished === "pr" ? "pull request opened" : e.finished === "accept" ? "kept" : "deleted"})` : ""}</span>)}.{session.extraRepos?.length ? " Your decision applies to every repo." : ""}</p>
         <DiffView commit="all" label="Show all changes on the branch" />
         <DocsChecked docs={session.docs} />
+        <PageChanges page={session.page} />
         <ProducedFiles sessionId={session.id} />
         <MemoryPicker proposal={proposal} onChange={setMemory} />
         {session.skillProposal && <SkillProposal key={`${session.id}-skill`} proposal={session.skillProposal} />}
@@ -970,6 +985,7 @@ function GateBarInner({ session, act }: { session: SessionView; act: Act }) {
         <p>Work finished in <code>{session.projectDir}</code>. See SUMMARY.md there.</p>
         <DiffView commit="all" label="Show all changes" />
         <DocsChecked docs={session.docs} />
+        <PageChanges page={session.page} />
         <ProducedFiles sessionId={session.id} />
         <MemoryPicker proposal={proposal} onChange={setMemory} />
         {session.skillProposal && <SkillProposal key={`${session.id}-skill`} proposal={session.skillProposal} />}
