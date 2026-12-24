@@ -106,7 +106,8 @@ export function buildInvocation(agentId, mode, prompt, { cwd, settings, outFile,
     };
   }
   // agy does not read the prompt from stdin; it must be attached to --print. Its stream-json carries tool calls and the reply.
-  return { command: agent.command, args: [...agent.prefixArgs, '--mode', edit ? 'accept-edits' : 'plan', '--output-format', 'stream-json', ...(chat ? ['--disable-slash-commands'] : []), ...addDirs.map(d => `--add-dir=${d}`), ...(agent.model ? ['--model', agent.model] : []), `--print=${prompt}`], stdin: null, outFile: null, stream: 'agy' };
+  // Never add --disable-slash-commands: it turns plan mode off, and a turn that may only read can then write files.
+  return { command: agent.command, args: [...agent.prefixArgs, '--mode', edit ? 'accept-edits' : 'plan', '--output-format', 'stream-json', ...addDirs.map(d => `--add-dir=${d}`), ...(agent.model ? ['--model', agent.model] : []), `--print=${prompt}`], stdin: null, outFile: null, stream: 'agy' };
 }
 
 export function killTree(child) {

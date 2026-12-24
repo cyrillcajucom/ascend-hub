@@ -134,13 +134,19 @@ test('a Desk turn of Claude loads none of the owner\'s plugins, and no tools wit
   assert.ok(!args(undefined).includes('--safe-mode'), 'build sessions stay as they are');
 });
 
-test('a Desk turn is not kept in Codex\'s history, and Gemini reads no slash commands in it', () => {
+test('a Desk turn is not kept in Codex\'s history', () => {
   const args = (agent, chat) => buildInvocation(agent, 'read', 'hi', { cwd: 'D:\\x', settings: defaultSettings({}), outFile: 'D:\\o.txt', chat }).args;
   assert.ok(args('codex', { files: false }).includes('--ephemeral'));
   assert.equal(args('codex', { files: false }).at(-1), '-', 'the prompt still comes from stdin');
-  assert.ok(args('agy', { files: false }).includes('--disable-slash-commands'));
   assert.ok(!args('codex').includes('--ephemeral'));
-  assert.ok(!args('agy').includes('--disable-slash-commands'));
+});
+
+test('no read-only Gemini turn carries the switch that turns its plan mode off', () => {
+  for (const chat of [undefined, { files: false }, { files: true }]) {
+    const { args } = buildInvocation('agy', 'read', 'hi', { cwd: 'D:\\x', settings: defaultSettings({}), chat });
+    assert.equal(args[args.indexOf('--mode') + 1], 'plan');
+    assert.ok(!args.includes('--disable-slash-commands'), JSON.stringify(chat));
+  }
 });
 
 test('a turn can set the model and the effort', () => {
