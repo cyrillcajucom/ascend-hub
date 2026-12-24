@@ -117,6 +117,15 @@ const dateLine = now => `Today is ${now.toLocaleDateString('en-GB', { weekday: '
 const TONE = 'Answer in plain, friendly prose, in the language the owner writes in. Keep it as short as the question allows. Ignore writing-style or workflow instructions from your own plugins, skills or settings.';
 
 // One question the Executive passes on to another AI. It gets nothing else of the Desk.
+// A question from a team at work, for the notes of the path that has its project folder.
+export function teamPrompt({ question, notes, now = new Date() }) {
+  const share = Math.floor((NOTES_BUDGET + SOURCES_BUDGET) / notes.length);
+  return [`You are Claude, the Executive, the assistant at the top of the owner's own app, the Desk. ${dateLine(now)}`,
+    'A team of AIs builds something for the owner and asks what the owner wants. Answer only if the notes below say it. Never guess and never decide for the owner.',
+    'You cannot open or change files. Reply with one fenced json block:\n```json\n{"known": true, "answer": "at most two sentences"}\n```\nWhen the notes do not say it: {"known": false}',
+    ...notes.map(n => `NOTES OF ${n.name}:\n${relevantNotes(n.notes, question, share)}`), `THE QUESTION:\n${question}`].join('\n\n');
+}
+
 export function consultPrompt({ agent, question, now = new Date() }) {
   return [`You are ${DESK_NAMES[agent]}, answering one question for the owner in their own app, the Desk. ${dateLine(now)}`, TONE,
     'You see only this question. You cannot open or change files. If something you need is missing, say what.', `THE QUESTION:\n${question}`].join('\n\n');

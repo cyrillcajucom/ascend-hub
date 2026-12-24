@@ -257,3 +257,28 @@ test('notify pushes through ntfy only when it is set up', async () => {
     }
   }
 });
+
+test('an answer reaches the team\'s question over the API, once', async () => {
+  const { room, call } = await boot({ respond: ({ stage, args }) => {
+    if (stage === 'plan') return { text: json({ tasks: [{ title: 'A', assignee: 'claude', description: 'd', owns: ['a/'] }] }) };
+    if (stage === 'build') return args.includes('--resume') ? { text: 'ok', files: { 'a/x.txt': 'x' } } : { text: json({ ask: { to: 'owner', question: 'Dark?' } }) };
+    return { text: stage === 'review' ? json({ verdict: 'ok' }) : 'x' };
+  } });
+  try {
+    assert.equal((await call('POST', '/sessions/current/answer', { n: 1, text: 'Yes' })).status, 404);
+    await call('POST', '/sessions', { project: 'ask-app', task: 't', roles: ROLES, team: true });
+    const current = async () => (await (await call('GET', '/sessions/current')).json()).session;
+    const reach = async check => { for (let i = 0; i < 400; i++) { const s = await current(); if (check(s)) return s; await new Promise(r => setTimeout(r, 25)); } assert.fail('waited too long'); };
+    await reach(s => s.stage === 'gate-plan');
+    await call('POST', '/sessions/current/gate', { gate: 'plan', decision: 'approve' });
+    const asked = await reach(s => s.attention?.kind === 'question');
+    assert.equal((await call('POST', '/sessions/current/answer', { n: asked.attention.n, text: '' })).status, 400);
+    assert.equal((await call('POST', '/sessions/current/answer', { n: asked.attention.n, text: 'Yes' })).status, 200);
+    assert.equal((await call('POST', '/sessions/current/answer', { n: asked.attention.n, text: 'No' })).status, 409);
+    const answered = await reach(s => s.questions[0].answer);
+    assert.equal(answered.questions[0].answer, 'Yes');
+  } finally {
+    await call('POST', '/sessions/current/stop');
+    await room.close();
+  }
+});

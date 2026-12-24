@@ -18,6 +18,7 @@ import { recordOffers, recordRead } from './skill-usage.mjs';
 import { attachmentLines, cleanAttachments, copyAttachments, saveAttachments, taskReferences } from './attachments.mjs';
 import { DEFAULT_TEAM, MAX_TEAM } from './parts.mjs';
 import { dropParts, handOver, runPool, settle } from './pool.mjs';
+import { MAX_ANSWER, take } from './questions.mjs';
 import { MAX_WRONG, newCode, phoneChoices } from './phone.mjs';
 import { capturePreview, findBrowser, liveScreen, validatePreview } from './preview.mjs';
 import { appendJsonLine, readJson, readJsonLines, writeJsonAtomic } from './store.mjs';
@@ -104,6 +105,7 @@ export class RoomSession {
     this.transcript = transcript;
     // One per running turn or check; a race runs several at once.
     this.controllers = new Set();
+    this.visits = new Map(); // task id -> turns of other parts that read its copy
     this.lastQuota = {};
     this.retryTimer = null;
     this.loop = null;
@@ -290,7 +292,7 @@ export class RoomSession {
   // The key is saved, so a restart does not push the same gate again.
   noticeAttention() {
     const now = attention(this.state, this.transcript);
-    const key = !now ? null : now.kind === 'pause' ? `pause:${this.state.pause.at}` : `gate:${this.state.stage}:${this.state.stageLog.length}`;
+    const key = !now ? null : now.kind === 'question' ? `question:${now.n}` : now.kind === 'pause' ? `pause:${this.state.pause.at}` : `gate:${this.state.stage}:${this.state.stageLog.length}`;
     if (key === (this.state.attentionKey ?? null)) return;
     this.state.attentionKey = key;
     // A fresh one-time code for each wait when answering from the phone is on; it dies with the wait.
@@ -485,6 +487,15 @@ export class RoomSession {
     });
   }
 
+  // A turn that reads another part's copy: that copy stays until the turn is over.
+  visit(id, work) {
+    const turns = this.visits.get(id) ?? new Set();
+    this.visits.set(id, turns.add(work));
+    return work.finally(() => turns.delete(work));
+  }
+
+  visited(id) { return Promise.allSettled(this.visits.get(id) ?? []); }
+
   kick() {
     if (this.loop) this.wake();
     if (!this.loop && this.canRun()) this.loop = this.run().finally(() => { this.loop = null; });
@@ -519,7 +530,7 @@ export class RoomSession {
     return buildPrompt({
       stage, agent, roles: this.state.roles, task: this.state.task,
       planText: this.state.plan ? renderPlan(this.state.plan.tasks) : '', transcript: this.transcript,
-      extra: { template: this.state.template, team: this.state.team && { size: this.teamSize, tasks: this.state.plan?.tasks ?? [] }, attached: attachmentLines(this.state.attachments, this.state.fileRefs), ownerNotes: this.state.ownerNotes, connectors: this.connectors, repos: this.repoList, ...extra },
+      extra: { template: this.state.template, team: this.state.team && { size: this.teamSize, tasks: this.state.plan?.tasks ?? [] }, attached: attachmentLines(this.state.attachments, this.state.fileRefs), ownerNotes: this.state.ownerNotes, connectors: this.connectors, repos: this.repoList, questions: (this.state.questions ?? []).filter(q => q.answer && !q.closed), ...extra },
       memory: this.projectMemory(), roleSets: this.state.roleSets ?? [],
     });
   }
@@ -1339,6 +1350,11 @@ export class RoomSession {
     return fullness(this.quotaOf?.(agent));
   }
 
+  // An AI that hit its limit in a team rests until then.
+  restsUntil(agent) { return Date.parse(this.state.resting?.[agent] ?? 0); }
+
+  resting(agent) { return this.restsUntil(agent) > Date.now(); }
+
   // Limit-aware assignment: a task whose coder has used 90% or more of a window moves, before it runs, to the coder with
   // the most room left. True when it moved.
   limitAware(task) {
@@ -1362,6 +1378,23 @@ export class RoomSession {
     this.save();
   }
 
+  // The owner's answer to a team's question; the part that asked goes on.
+  answer(n, text) {
+    const { state } = this;
+    const question = (state.questions ?? []).find(q => q.n === n && q.waiting);
+    if (!question || TERMINAL.has(state.stage) || this.dropping) throw roomError('QUESTION_CLOSED', 'This question is no longer open.');
+    if (typeof text !== 'string' || !text.trim() || text.length > MAX_ANSWER) throw roomError('ANSWER_INVALID', `Write an answer of up to ${MAX_ANSWER} characters.`);
+    take(question, text.trim(), 'owner');
+    state.plan.tasks[question.task - 1].status = 'pending';
+    this.say('room', `Owner answered task ${question.task}: ${question.answer}`, { task: question.task });
+    if (state.pause?.kind === 'question' || state.pause?.kind === 'rate-limit') {
+      clearTimeout(this.retryTimer);
+      state.pause = null;
+    }
+    this.save();
+    return this.kick();
+  }
+
   // Sends a paused or waiting build back to its roles, its plan, or task N and everything after it. Rewinding to a task
   // resets the folder to where that task (or the first later one that ran) began, so that work is done again.
   rewind({ to, task: id } = {}) {
@@ -1381,6 +1414,7 @@ export class RoomSession {
     let label;
     if (to !== 'task') {
       state.stage = to;
+      for (const question of state.questions ?? []) question.closed = true; // the numbers of the parts may change
       label = to === 'roles' ? 'the roles' : 'the plan';
     } else {
       const { tasks } = state.plan;
@@ -1394,7 +1428,7 @@ export class RoomSession {
         if (start) resetTo(dir, start);
       }
       for (const t of again) {
-        for (const key of ['commit', 'check', 'lint', 'coverage', 'before', 'raced', 'failures', 'keptGoing', 'extraRounds', 'skillsRead', 'pendingReassign', 'landed', 'tried', 'strays', 'refresh', 'look', 'files']) delete t[key];
+        for (const key of ['commit', 'check', 'lint', 'coverage', 'before', 'raced', 'failures', 'keptGoing', 'extraRounds', 'skillsRead', 'pendingReassign', 'landed', 'tried', 'strays', 'refresh', 'look', 'files', 'mid', 'asked', 'told']) delete t[key];
         Object.assign(t, { status: 'pending', attempts: 0, rounds: 0, notes: '', passed: [], reassigned: false });
       }
       state.stage = 'build';

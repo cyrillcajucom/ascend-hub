@@ -177,7 +177,7 @@ function readSession(dataDir, id) {
 }
 
 const STATUS_FOR = { SKILL_SCAN: 409, SKILL_EXISTS: 409, BODY_TOO_LARGE: 413, PROJECT_EXISTS: 409, SKILL_PICK: 409, SKILL_FETCH_FAILED: 502, GITHUB_FAILED: 502, REVIEW_POSTED: 409,
-  PATH_UNKNOWN: 404, ACTION_UNKNOWN: 404, PATH_ARCHIVED: 409, PATH_BUSY: 409, NOTES_CHANGED: 409, PATH_NOT_ARCHIVED: 409, PATH_HAS_CHILDREN: 409, NOTE_GONE: 409, NOTHING_TO_RETRY: 409, ACTION_CLOSED: 409,
+  PATH_UNKNOWN: 404, ACTION_UNKNOWN: 404, PATH_ARCHIVED: 409, PATH_BUSY: 409, NOTES_CHANGED: 409, PATH_NOT_ARCHIVED: 409, PATH_HAS_CHILDREN: 409, NOTE_GONE: 409, NOTHING_TO_RETRY: 409, QUESTION_CLOSED: 409, ACTION_CLOSED: 409,
   TASK_UNKNOWN: 404, REMINDER_UNKNOWN: 404, ENTRY_UNKNOWN: 404, PATH_FIXED: 409, TRACKER_UNAVAILABLE: 409, TASKS_UNREADABLE: 409, REMINDERS_UNREADABLE: 409 };
 
 // ASCEND_ROOM_IDLE_MS: how long the room waits without requests before it exits; 0 never exits.
@@ -227,6 +227,7 @@ export async function startRoomServer({ dataDir, settings, runTurn = realRunTurn
       s.onQuota = recordQuota;
       s.onAttention = notify;
       s.quotaOf = agent => quota[agent];
+      s.askExecutive = question => desk.answerForTeam(question);
     }
     return s;
   };
@@ -472,12 +473,13 @@ export async function startRoomServer({ dataDir, settings, runTurn = realRunTurn
         return send(200, session.diff(new URL(req.url, 'http://room').searchParams.get('commit')));
       }
       if (!['POST /sessions/current/gate', 'POST /sessions/current/resume', 'POST /sessions/current/stop', 'POST /sessions/current/post-review',
-        'POST /sessions/current/rewind', 'POST /sessions/current/note'].includes(route)) return send(404, { error: 'NOT_FOUND' });
+        'POST /sessions/current/rewind', 'POST /sessions/current/note', 'POST /sessions/current/answer'].includes(route)) return send(404, { error: 'NOT_FOUND' });
       if (!session) return send(404, { error: 'NO_SESSION' });
       if (route === 'POST /sessions/current/gate') session.gate(body);
       else if (route === 'POST /sessions/current/post-review') session.postReview();
       else if (route === 'POST /sessions/current/rewind') session.rewind(body);
       else if (route === 'POST /sessions/current/note') session.note(body?.text);
+      else if (route === 'POST /sessions/current/answer') session.answer(body?.n, body?.text);
       else if (route === 'POST /sessions/current/resume') session.resume(body);
       else await session.stop();
       return send(200, { session: session.summary() });

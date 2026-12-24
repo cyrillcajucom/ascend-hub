@@ -3,12 +3,13 @@ import { mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildInvocation, runTurn as realRunTurn } from './agents.mjs';
-import { briefPrompt, consultPrompt, deskPrompt, DESK_NAMES, MAX_MESSAGE, parseReply } from './brain-prompt.mjs';
+import { briefPrompt, consultPrompt, deskPrompt, DESK_NAMES, MAX_MESSAGE, parseReply, teamPrompt } from './brain-prompt.mjs';
 import { EXECUTIVE, fullName } from './brain.mjs';
 import { errorText, RATE_LIMITED, shellCommands } from './events.mjs';
 import { dangerousCommand } from './guard.mjs';
 import { agentOrder, LEVELS, pickLevel, withModel } from './models.mjs';
-import { resolveDebateFolder, roomError } from './paths.mjs';
+import { extractJsonBlock } from './parse.mjs';
+import { resolveDebateFolder, roomError, samePath } from './paths.mjs';
 import { claudeQuota, retryTime } from './quota.mjs';
 
 const MAX_RUNNING = 2;
@@ -147,6 +148,26 @@ export class DeskChat {
     const sources = [...new Set(facts.flatMap(f => f.sources))];
     this.brain.append(EXECUTIVE, { from: 'claude', text: text.trim().slice(0, MAX_COMMENT), level: 'quick', auto: true, model: choice.model, ...(sources.length ? { sources } : {}), ms: Date.now() - started });
     this.brain.save(`desk: ${EXECUTIVE}`);
+  }
+
+  // A team's question about a project folder, answered from the notes of the path that works in it; null when they do not say.
+  // The whole team hears the answer, so each of its AIs must be allowed to read everything it may come from.
+  async answerForTeam({ question, repo, agents, signal = new AbortController().signal }) {
+    if (this.stateOf?.('claude') === 'offline' || (this.coolingUntil.claude ?? 0) > this.now()) return null;
+    const team = [...new Set(['claude', ...agents])];
+    const all = this.brain.list();
+    const path = all.find(p => !p.archived && p.repo && samePath(p.repo, repo) && team.every(a => this.brain.readers(p.id, all).includes(a)));
+    if (!path) return null;
+    const allowedBy = this.brain.allowedBy(all);
+    const open = id => {
+      const from = this.brain.noteSources(id);
+      return this.brain.notes(id).text.split('\n').filter(line => (from.get(line.trim()) ?? []).every(source => team.every(a => allowedBy.get(source)?.includes(a)))).join('\n').trim();
+    };
+    const notes = [path, ...this.brain.sources(path.id, all)].map(p => ({ name: fullName(p, all), notes: open(p.id) })).filter(n => n.notes);
+    if (!notes.length) return null;
+    const { text } = await this.runAgent('claude', this.settings.models.normal.claude, { prompt: teamPrompt({ question, notes, now: new Date(this.now()) }), repo: null, signal });
+    const { value } = extractJsonBlock(text ?? '');
+    return value?.known === true && typeof value.answer === 'string' && value.answer.trim() ? value.answer.trim().slice(0, 1000) : null;
   }
 
   // Why the Executive is silent. Only Claude answers there.

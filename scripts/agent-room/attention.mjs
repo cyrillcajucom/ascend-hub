@@ -8,8 +8,17 @@ const names = ids => {
   return list.length > 1 ? `${list.slice(0, -1).join(', ')} and ${list.at(-1)}` : list[0];
 };
 
+const question = state => {
+  const asked = state.stage === 'build' && (state.questions ?? []).find(q => q.waiting);
+  if (!asked || (state.pause && state.pause.kind !== 'question' && state.pause.kind !== 'rate-limit')) return null;
+  const task = state.plan.tasks[asked.task - 1];
+  return { kind: 'question', n: asked.n, task: task.id, summary: `${AGENT_NAMES[task.assignee]} asks about ${task.title}: ${asked.question}`, options: [], decisions: ['answer'] };
+};
+
 // What the owner is being asked, in words a voice assistant can read out; null while the agents work.
 export function attention(state, transcript = []) {
+  const asked = question(state);
+  if (asked) return asked;
   if (state.pause) return { kind: 'pause', summary: state.pause.reason, options: [], decisions: ['retry', 'stop'] };
   const gate = GATES[state.stage];
   if (!gate || state.mode === 'debate') return null;

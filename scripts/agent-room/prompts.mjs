@@ -99,13 +99,14 @@ function teamPlanRules(team, coders, size, sets) {
 }
 
 // A look at one part by an AI that did not write it. It gets the change and what the part had to do, not the talk around it.
-function lookRules(agent, { task, look, check, diff }, roleSets) {
+function lookRules(agent, { task, look, check, diff, questions }, roleSets) {
   return [
     `You are ${AGENT_NAMES[agent]}. Another AI wrote one part of a project. Look at it before it is merged.`,
     `Part ${task.id}: ${task.title}`,
     cap(task.description, 2000),
     task.owns ? `It owns: ${task.owns.join(', ')}. The other parts are built by others and may still be missing.` : '',
     look.files.length ? `It builds on these files, which are merged. Open the ones it uses and compare names, sizes, types and data: ${look.files.join(', ')}` : '',
+    talkRules({ task: { id: task.id }, questions }),
     roleRules(look.set, roleSets),
     check ? `Checks passed: ${check}` : '',
     'Look for real problems only: bugs, something in the description that is missing, names or data that do not fit the files it builds on. Leave out style, taste and anything another part has to do.',
@@ -117,13 +118,51 @@ function lookRules(agent, { task, look, check, diff }, roleSets) {
 }
 
 // The next message in a conversation that already knows the task.
-function goOnRules({ task, ownerNotes }) {
+function goOnRules({ task, ownerNotes, questions }) {
   return [
     `Go on with task ${task.id}: ${task.title}. Your earlier work is still in this folder.`,
     task.notes ? `It was not accepted: ${cap(task.notes, 4000)}\nFix that.` : '',
+    talkRules({ task, questions }),
     task.owns ? `You still own only: ${task.owns.join(', ')}.` : '',
     ownerNotes?.length ? `The owner's notes, newest last. Follow them:\n${ownerNotes.map(n => `- ${cap(n.text, 1000)}`).join('\n')}` : '',
     'Do not run git commit; the room commits for you. When you are done, reply with a short summary of what you changed.',
+  ].filter(Boolean).join('\n');
+}
+
+// Who said it, for the AI that reads the answer.
+const answeredBy = q => (q.by === 'owner' ? 'the owner' : q.by === 'executive' ? "the owner's notes" : AGENT_NAMES[q.by] ?? 'the room');
+
+// What this part asked and what was promised in its name. It has to keep to both.
+function talkRules({ task, questions = [] }) {
+  const asked = questions.filter(q => q.task === task.id);
+  const promised = questions.filter(q => q.to === task.id && q.by);
+  return [
+    ...(asked.length ? ['Questions about this part and their answers. Keep to them:', ...asked.map(q => `- ${q.question}\n  ${answeredBy(q)}: ${q.answer}`)] : []),
+    ...(promised.length ? ['You promised other parts this. Keep to it, exactly:', ...promised.map(q => `- ${q.question}\n  ${q.answer}`)] : []),
+    task.told ?? '',
+  ].filter(Boolean).join('\n');
+}
+
+// How a part of a team can ask. Its own question ends its turn; the answer comes back into the same work.
+function askRules(others) {
+  return [`If you cannot go on without something that only ${others ? 'another part or the owner' : 'the owner'} can say, save your work and end your message with this block:`,
+    `\`\`\`json\n{"ask": {"to": ${others ? others : '"owner"'}, "question": "…"}}\n\`\`\``,
+    `${others ? '"to" is the number of a part, or "owner" for what only the owner can decide. ' : ''}You get the answer and go on here. At most two questions in a round; decide small things yourself and name them in your summary.`].join('\n');
+}
+
+// One question from another part, answered by the AI that has the part it is about.
+function answerRules(agent, { task, target, question, questions = [], team, ownerNotes }) {
+  const where = target.status === 'done' ? 'It is finished and merged; look in this folder.' : target.copy ? 'It is being built; this folder is its unfinished copy.' : 'It has not started. You will build it, so decide now.';
+  return [
+    `You are ${AGENT_NAMES[agent]}. A team builds a project in parts at the same time. Another part asks about part ${target.id}, ${target.title}. ${where}`,
+    cap(target.description, 2000),
+    target.owns ? `It owns: ${target.owns.join(', ')}` : '',
+    ...(team ? ['All parts:', ...team.tasks.map(t => `- part ${t.id}, ${t.title}${t.owns ? `: ${t.owns.join(', ')}` : ''}`)] : []),
+    questions.length ? `Already answered in this team. Do not contradict it:\n${questions.map(q => `- ${q.question}\n  ${answeredBy(q)}: ${cap(q.answer, 500)}`).join('\n')}` : '',
+    ownerNotes?.length ? `The owner's notes, newest last:\n${ownerNotes.map(n => `- ${cap(n.text, 1000)}`).join('\n')}` : '',
+    'You may read the files in this folder. Do not edit files or run commands that change anything.',
+    'Answer in at most 120 words, with the exact names, sizes and files. If it is not decided yet, decide it: the part has to keep to your answer.',
+    `\nPart ${task.id}, ${task.title}, asks: ${question}`,
   ].filter(Boolean).join('\n');
 }
 
@@ -166,6 +205,8 @@ function stageRules(stage, agent, roles, extra, roleSets = []) {
         `Do ONLY task ${extra.task.id}: ${extra.task.title}`,
         cap(extra.task.description, 2000),
         ownRules(extra.task, extra.team?.tasks ?? []),
+        extra.team ? talkRules(extra) : '',
+        extra.team ? askRules(extra.team.tasks.find(t => t.id !== extra.task.id)?.id) : '',
         ...(extra.task.tried ?? []).map(t => `${AGENT_NAMES[t.agent]} tried this twice before you and it was not accepted:\n${t.failures.map((f, i) => `${i + 1}. ${cap(f, 1500)}`).join('\n')}\nFind out why before you go on; a different approach may be better.`),
         extra.unfinished ? 'This folder already holds unfinished work on this task. Look at it first, keep what is good and go on from there.' : '',
         extra.task.notes ? `Your previous attempt was not accepted: ${cap(extra.task.notes, 4000)}\nFix that.` : '',
@@ -274,6 +315,7 @@ export function buildPrompt({ stage, agent, roles, task, planText = '', transcri
   // One already has everything else, the other must not see it.
   if (extra.goOn) return `Room stage: ${stage}\n${goOnRules(extra)}`;
   if (extra.look) return `Room stage: ${stage}\n${lookRules(agent, extra, roleSets)}`;
+  if (stage === 'answer') return `Room stage: ${stage}\n${answerRules(agent, extra)}`;
   const mine = rolesOf(agent, roles);
   const fixed = [
     `Room stage: ${stage}`,

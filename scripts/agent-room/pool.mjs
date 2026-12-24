@@ -7,19 +7,20 @@ import { outside } from './parts.mjs';
 import { AGENT_IDS, validateVerdict } from './parse.mjs';
 import { branchDiff, changedFiles, commitAll, commitFiles, conflictMarkers, createWorktree, finishWorktree, headCommit, linkDependencies, refreshCopy, resetTo, restoreFiles, rollback, sameTree, squashMerge, takeDependencies } from './project.mjs';
 import { AGENT_NAMES } from './prompts.mjs';
+import { openQuestion, raise, readAsk, settleQuestion } from './questions.mjs';
 import { NEAR_FULL } from './quota.mjs';
 import { installSkills } from './skills.mjs';
 
 const TRIES = 2; // failed tries before another AI takes a part over, and before the owner is asked
+const MAX_TALKS = 5; // messages in one round that ask for something instead of finishing it
 const HELD = {}; // a round that ended without a result: paused, stopped, at a limit or waiting for the owner
 
 const unfinished = task => task.status !== 'done' && task.status !== 'skipped';
-const restsUntil = (session, agent) => Date.parse(session.state.resting?.[agent] ?? 0);
-const resting = (session, agent) => restsUntil(session, agent) > Date.now();
+const needsMet = (plan, task) => (task.after ?? []).every(id => !unfinished(plan.tasks[id - 1]));
 const messageOf = task => `task-${task.id}: ${task.title}`;
 
 // The coders that can take work now, the one with the most room left first.
-const withRoom = (session, coders) => coders.filter(c => !resting(session, c) && session.fullness(c) < NEAR_FULL).sort((a, b) => session.fullness(a) - session.fullness(b));
+const withRoom = (session, coders) => coders.filter(c => !session.resting(c) && session.fullness(c) < NEAR_FULL).sort((a, b) => session.fullness(a) - session.fullness(b));
 
 // Who does this part now: its own AI, or another one with room when that one is at its limit. null: wait for a place or a limit.
 function takerOf(session, task, free) {
@@ -27,7 +28,7 @@ function takerOf(session, task, free) {
   const able = withRoom(session, session.state.roles.coders);
   if (able.includes(own)) return free(own) ? own : null;
   if (able.length) return able.find(free) ?? null;
-  return !resting(session, own) && free(own) ? own : null;
+  return !session.resting(own) && free(own) ? own : null;
 }
 
 // The parts that can start now: what they wait for is merged, and there is a place for them and for their AI.
@@ -39,7 +40,7 @@ export function startable(session, busy) {
   const free = agent => plan.tasks.filter(t => t.assignee === agent && (busy.has(t.id) || chosen.includes(t))).length < each;
   for (const task of plan.tasks) {
     if (busy.size + chosen.length >= size) break;
-    if (busy.has(task.id) || !unfinished(task) || task.status === 'waiting' || !(task.after ?? []).every(id => !unfinished(plan.tasks[id - 1]))) continue;
+    if (busy.has(task.id) || !unfinished(task) || task.status === 'waiting' || !needsMet(plan, task)) continue;
     const agent = task.status === 'built' ? task.assignee : takerOf(session, task, free);
     if (!agent) continue;
     if (agent !== task.assignee) {
@@ -61,7 +62,7 @@ export async function runPool(session) {
       else for (const task of startable(session, new Set(running.keys()))) running.set(task.id, work(session, task).catch(error => ({ error })).then(end => ({ task, end })));
     }
     if (!running.size) break;
-    const resumes = state.plan.tasks.map(t => restsUntil(session, t.assignee) - Date.now()).filter(ms => ms > 0);
+    const resumes = state.plan.tasks.map(t => session.restsUntil(t.assignee) - Date.now()).filter(ms => ms > 0);
     const ended = await Promise.race([...running.values(), session.woken(Math.min(...resumes))]);
     if (!ended) continue;
     const { task, end } = ended;
@@ -80,10 +81,14 @@ export async function runPool(session) {
   if (session.canRun() && state.plan.tasks.some(unfinished)) waitForRoom(session);
 }
 
-// Nothing runs and nothing can start: every AI that could work is at its limit.
+// Nothing runs and nothing can start: the owner has a question to answer, or every AI that could work is at its limit.
 function waitForRoom(session) {
-  const [first] = session.state.roles.coders.filter(c => resting(session, c)).sort((a, b) => restsUntil(session, a) - restsUntil(session, b));
-  if (first) session.waitForLimit(first, session.state.resting[first]);
+  const { plan, roles, resting } = session.state;
+  const asks = plan.tasks.find(t => t.status === 'waiting');
+  const blocked = plan.tasks.some(t => unfinished(t) && t.status !== 'waiting' && needsMet(plan, t));
+  if (asks && !blocked) return session.pauseWith(`Task ${asks.id} (${asks.title}) waits for your answer.`, { kind: 'question', task: asks.id });
+  const [first] = roles.coders.filter(c => session.resting(c)).sort((a, b) => session.restsUntil(a) - session.restsUntil(b));
+  if (first) session.waitForLimit(first, resting[first]);
   else session.pauseWith('No part can start. Go back to the plan, or stop.', { kind: 'nothing-ready' });
 }
 
@@ -106,6 +111,7 @@ function openCopy(session, task) {
 
 async function dropCopy(session, task) {
   const { dir, branch } = task.copy;
+  await session.visited(task.id);
   delete task.copy;
   delete task.checked;
   delete task.conversation;
@@ -131,6 +137,7 @@ export async function dropParts(session) {
       if (unfinished(task)) task.status = 'pending';
       delete task.held;
     }
+    for (const question of session.state.questions ?? []) if (!question.answer) Object.assign(question, { closed: true, waiting: undefined });
   } finally {
     session.dropping = false;
   }
@@ -146,7 +153,7 @@ function hold(task, kind, reason, extra = {}) {
 // Who can look at a part before it is merged: any AI of this session but its author, the session's reviewer first, then by room left.
 export function lookers(session, task) {
   const { reviewer } = session.state.roles;
-  return (session.state.agents ?? AGENT_IDS).filter(a => a !== task.assignee && !resting(session, a))
+  return (session.state.agents ?? AGENT_IDS).filter(a => a !== task.assignee && !session.resting(a))
     .sort((a, b) => (b === reviewer) - (a === reviewer) || session.fullness(a) - session.fullness(b));
 }
 
@@ -202,28 +209,44 @@ async function work(session, task) {
 
 async function build(session, task, copy) {
   const { state } = session;
-  if ((task.rounds ?? 0) >= (state.limits?.rounds ?? Infinity) + (task.extraRounds ?? 0) && !(await session.keepGoing(task))) {
-    return hold(task, 'rounds', `Task ${task.id} reached ${task.rounds} rounds. Retry allows one more.`);
-  }
-  if (task.refresh) {
-    copy.base = refreshCopy(copy.dir, copy.base, headCommit(state.projectDir));
-    delete task.refresh;
-  }
   const agent = task.assignee;
-  task.rounds = (task.rounds ?? 0) + 1;
+  // A round that stopped at a question goes on; anything else is a new one.
+  if (!task.mid) {
+    if ((task.rounds ?? 0) >= (state.limits?.rounds ?? Infinity) + (task.extraRounds ?? 0) && !(await session.keepGoing(task))) {
+      return hold(task, 'rounds', `Task ${task.id} reached ${task.rounds} rounds. Retry allows one more.`);
+    }
+    if (task.refresh) {
+      copy.base = refreshCopy(copy.dir, copy.base, headCommit(state.projectDir));
+      delete task.refresh;
+    }
+    task.rounds = (task.rounds ?? 0) + 1;
+    task.asked = 0;
+    session.say('room', `Task ${task.id}: ${task.title} → ${AGENT_NAMES[agent]}`, { kind: 'assign', by: state.roles.orchestrator, to: [agent], task: task.id });
+  }
+  delete task.mid;
   task.status = 'running';
-  session.say('room', `Task ${task.id}: ${task.title} → ${AGENT_NAMES[agent]}`, { kind: 'assign', by: state.roles.orchestrator, to: [agent], task: task.id });
   session.save();
-  const extra = { task, unfinished: changedFiles(copy.dir, copy.base).length > 0 };
-  const resume = task.conversation?.agent === agent ? { id: task.conversation.id, prompt: session.prompt('build', agent, { ...extra, goOn: true }) } : null;
-  const text = await session.turn(agent, 'edit', session.prompt('build', agent, extra), 'editing', [state.roles.reviewer ?? state.roles.orchestrator],
-    { cwd: copy.dir, side: true, task, resume });
-  const { blocked } = task;
-  delete task.blocked;
-  if (text === null) {
-    if (session.canRun() && !resting(session, agent)) return { fail: blocked ?? 'the turn failed' };
-    task.rounds -= 1;
-    return HELD;
+  for (let talks = 0; ; talks++) {
+    const question = openQuestion(state, task);
+    if (question && !(await settleQuestion(session, task, question))) {
+      task.mid = true;
+      return HELD;
+    }
+    const extra = { task, unfinished: changedFiles(copy.dir, copy.base).length > 0 };
+    const resume = task.conversation?.agent === agent ? { id: task.conversation.id, prompt: session.prompt('build', agent, { ...extra, goOn: true }) } : null;
+    const text = await session.turn(agent, 'edit', session.prompt('build', agent, extra), 'editing', [state.roles.reviewer ?? state.roles.orchestrator],
+      { cwd: copy.dir, side: true, task, resume });
+    const { blocked } = task;
+    delete task.blocked;
+    if (text === null) {
+      if (session.canRun() && !session.resting(agent)) return { fail: blocked ?? 'the turn failed' };
+      task.rounds -= 1;
+      return HELD;
+    }
+    delete task.told;
+    const ask = talks < MAX_TALKS ? readAsk(text, state.plan.tasks, task.id) : null;
+    if (!ask) break;
+    raise(session, task, ask);
   }
   const strays = task.owns ? outside(changedFiles(copy.dir, copy.base), task.owns) : [];
   if (strays.length && !task.strays) {
@@ -273,6 +296,7 @@ export function handOver(session, task, agent, why) {
   Object.assign(task, { assignee: agent, attempts: 0, rounds: 0, notes: '', failures: [] });
   delete task.conversation;
   delete task.strays;
+  delete task.mid;
 }
 
 // The owner's answer to a pause about one part.

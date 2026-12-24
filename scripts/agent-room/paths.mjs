@@ -25,7 +25,7 @@ export function resolveProjectDir(buildsRoot, name, { allowExisting = false } = 
   return dir;
 }
 
-const samePath = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+export const samePath = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
 const isRealDir = path => existsSync(path) && lstatSync(path).isDirectory() && !lstatSync(path).isSymbolicLink();
 
 // Debates read code but never write, so they may look at the Ascend repos or an existing build project.

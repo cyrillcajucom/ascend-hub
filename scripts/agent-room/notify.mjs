@@ -33,8 +33,8 @@ export function cleanNotify(value, warn = console.warn) {
 
 // What the push says: a short ASCII title (it travels in a header) and the summary the owner would hear from Vision.
 export function ntfyMessage(attention, state) {
-  const title = attention.kind === 'pause' ? 'Agent Room paused' : `Agent Room: ${attention.gate} gate`;
-  const body = `${state.project ?? 'Session'}: ${attention.summary}`.slice(0, 1000);
+  const title = attention.kind === 'question' ? 'Agent Room: a question' : attention.kind === 'pause' ? 'Agent Room paused' : `Agent Room: ${attention.gate} gate`;
+  const body = `${state.project ?? 'Session'}: ${attention.summary}`.slice(0, 1000) + (attention.kind === 'question' ? '\nAnswer it on the Hub page.' : '');
   return { title, body };
 }
 
