@@ -10,10 +10,14 @@ import { fakeRunTurn, json, tempRoom, testSettings } from './helpers.mjs';
 
 const ROLES = { orchestrator: 'codex', coders: ['claude'], reviewer: null };
 
-async function boot({ probe = async () => ({ state: 'ready' }), respond } = {}) {
+async function boot({ probe = async () => ({ state: 'ready' }), respond, quota, ...options } = {}) {
   const { dataDir, buildsRoot } = tempRoom();
+  if (quota) {
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(join(dataDir, 'quota.json'), JSON.stringify(quota));
+  }
   const runTurn = fakeRunTurn(respond ?? (({ stage }) => (stage === 'plan' ? { text: json({ tasks: [{ title: 'A', assignee: 'claude', description: 'd' }] }) } : { text: 'x' })));
-  const room = await startRoomServer({ dataDir, settings: testSettings(buildsRoot), runTurn, probe, port: 0 });
+  const room = await startRoomServer({ dataDir, settings: testSettings(buildsRoot), runTurn, probe, port: 0, ...options });
   const call = (method, path, body, token = room.token) => fetch(`http://127.0.0.1:${room.port}${path}`, {
     method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -216,6 +220,20 @@ test('POST /way decides how to work on a task', async () => {
     assert.equal((await ask('work as a team'))[0], 400);
     assert.equal((await ask(' '))[0], 400);
   } finally { await room.close(); }
+});
+
+test('POST /way asks the quick AIs in their own order, and a slow one leaves time for the next', async t => {
+  const seen = [];
+  const { room, call } = await boot({ wayMs: 200, quota: { codex: { weekly: { usedPercent: 60 } } }, respond: async c => {
+    seen.push(c.agent);
+    if (c.agent === 'codex') return new Promise(resolve => c.signal.addEventListener('abort', () => resolve({ aborted: true })));
+    return { text: json({ way: 'one', why: 'Small.', parts: [] }) };
+  } });
+  t.after(() => room.close());
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const res = await call('POST', '/way', { text: 'Fix the typo' });
+  assert.equal((await res.json()).why, 'Small.');
+  assert.deepEqual(seen, ['codex', 'claude'], 'not the one with the most room left');
 });
 
 test('ASCEND_ROOM_IDLE_MS 0 turns the idle exit off', () => {

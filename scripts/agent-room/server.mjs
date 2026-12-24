@@ -27,6 +27,7 @@ import { ghToken, stageSkill } from './github.mjs';
 import { discardStaged, installStaged, listSkills, readRoleSets, removeSkill, saveProposedSkill, viewSkill, writeRoleSets } from './skills.mjs';
 import { readJson, readJsonLines, writeJsonAtomic } from './store.mjs';
 import { Tasks } from './tasks.mjs';
+import { agentOrder } from './models.mjs';
 import { ensureRoomToken } from './token.mjs';
 import { Trackers } from './trackers.mjs';
 import { canStart, decideWay } from './way.mjs';
@@ -187,7 +188,7 @@ export function idleFromEnv(env) {
   return env.ASCEND_ROOM_IDLE_MS !== undefined && Number.isFinite(value) && value >= 0 ? value : 30 * 60_000;
 }
 
-export async function startRoomServer({ dataDir, settings, runTurn: runCli = realRunTurn, probe, fetchImpl = globalThis.fetch, port = 5181, idleMs = 30 * 60_000, probeTtlMs = PROBE_TTL_MS, queueMs = 15_000, tickMs = 15_000, replyMs = 10_000, now = Date.now, token = randomBytes(32).toString('hex') }) {
+export async function startRoomServer({ dataDir, settings, runTurn: runCli = realRunTurn, probe, fetchImpl = globalThis.fetch, port = 5181, idleMs = 30 * 60_000, probeTtlMs = PROBE_TTL_MS, queueMs = 15_000, wayMs = 60_000, tickMs = 15_000, replyMs = 10_000, now = Date.now, token = randomBytes(32).toString('hex') }) {
   // Gemini's stream does not name its limits, so they are asked for after its turns.
   const runTurn = (invocation, options) => runCli(invocation, options).finally(() => { if (invocation.stream === 'agy') void refreshAgyQuota(); });
   // The readiness probe is a real turn, so it also refreshes Claude's quota before any session runs.
@@ -389,10 +390,11 @@ export async function startRoomServer({ dataDir, settings, runTurn: runCli = rea
       // One AI, a debate or a team: the owner's own words, else one short turn of the AI with the most room left.
       if (route === 'POST /way') {
         const text = String(body?.text ?? '').trim();
-        const signal = AbortSignal.timeout(60_000);
+        const signal = AbortSignal.timeout(wayMs);
         const way = text && text.length <= 4000 ? await decideWay(text, async prompt => {
-          for (const id of readyAgents()) {
-            const answer = await desk.runAgent(id, settings.models.quick[id], { prompt, repo: null, signal });
+          // The quick models in the Desk's order, not the AI with the most room: the owner waits for this.
+          for (const id of agentOrder('quick', settings.models, readyAgents(), { ...desk, now: now() })) {
+            const answer = await desk.runAgent(id, settings.models.quick[id], { prompt, repo: null, signal: AbortSignal.any([signal, AbortSignal.timeout(wayMs / 2)]) });
             if (answer.text) return answer;
           }
           return null;
