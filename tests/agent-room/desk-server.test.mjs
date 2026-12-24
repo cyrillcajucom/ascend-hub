@@ -194,6 +194,17 @@ test('tasks, reminders and entries are ticked off and removed by their own path 
   assert.deepEqual([empty.tasks, empty.reminders, empty.tracker.today], [[], [], []]);
 });
 
+test('Vision asking what is due does not keep an unused room open', async t => {
+  const { call } = await boot(t, { idleMs: 300 });
+  const until = Date.now() + 5000;
+  let closed = false;
+  while (!closed && Date.now() < until) {
+    closed = await call('GET', '/desk/due').then(() => false, () => true);
+    await new Promise(r => setTimeout(r, 40));
+  }
+  assert.ok(closed);
+});
+
 test('one question with several answers waits as one', async t => {
   const { call, make } = await boot(t);
   await make({ name: 'A' });

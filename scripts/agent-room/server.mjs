@@ -296,7 +296,7 @@ export async function startRoomServer({ dataDir, settings, runTurn = realRunTurn
   const githubToken = () => (ghAuth ??= ghToken(settings.gh));
 
   const server = createServer(async (req, res) => {
-    lastRequest = Date.now();
+    if (req.url !== '/desk/due') lastRequest = Date.now(); // Vision asks this all day; it is not someone using the room
     const send = (status, body) => {
       res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
       res.end(JSON.stringify(body));
