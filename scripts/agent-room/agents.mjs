@@ -15,6 +15,8 @@ export function defaultSettings(env = process.env) {
     buildsRoot: env.ASCEND_BUILDS_ROOT ?? 'D:\\ascend-builds',
     // The Desk's paths, notes and chats: plain files, one folder per path.
     brainRoot: env.ASCEND_BRAIN_ROOT ?? 'D:\\ascend-brain',
+    // Where Vision keeps its food diary and its own reminders. Hub adds meals to that diary and only reads the reminders.
+    visionData: env.ASCEND_VISION_DATA ?? 'D:\\ascend-vision\\ascend-vision\\data',
     models: DEFAULT_MODELS,
     maxDiscussTurns: 6,
     debateFolders: ['D:\\ascend_hub', 'D:\\ascend-core', 'D:\\ascend-vision'],

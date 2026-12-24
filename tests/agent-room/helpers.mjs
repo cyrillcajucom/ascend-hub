@@ -5,7 +5,7 @@ import { DEFAULT_MODELS } from '../../scripts/agent-room/models.mjs';
 
 export function testSettings(buildsRoot) {
   return {
-    buildsRoot, brainRoot: join(buildsRoot, '..', 'brain'), models: DEFAULT_MODELS, debateFolders: [], maxDiscussTurns: 6, timeouts: { chat: 1000, build: 1000 },
+    buildsRoot, brainRoot: join(buildsRoot, '..', 'brain'), visionData: join(buildsRoot, '..', 'vision'), models: DEFAULT_MODELS, debateFolders: [], maxDiscussTurns: 6, timeouts: { chat: 1000, build: 1000 },
     agents: {
       codex: { command: 'fake-codex', prefixArgs: [], model: 'm' },
       claude: { command: 'fake-claude', prefixArgs: [] },

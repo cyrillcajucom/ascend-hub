@@ -151,6 +151,8 @@ test('a turn can set the model and the effort', () => {
 });
 
 test('settings name the brain folder and the model table', () => {
+  assert.equal(defaultSettings({}).visionData, 'D:\\ascend-vision\\ascend-vision\\data');
+  assert.equal(defaultSettings({ ASCEND_VISION_DATA: 'E:\\v' }).visionData, 'E:\\v');
   assert.equal(defaultSettings({}).brainRoot, 'D:\\ascend-brain');
   assert.equal(defaultSettings({ ASCEND_BRAIN_ROOT: 'E:\\b' }).brainRoot, 'E:\\b');
   const merged = mergeSettings(defaultSettings({}), { models: { quick: { codex: { model: 'x' } } } });

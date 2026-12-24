@@ -5,6 +5,7 @@ import { AGENT_IDS } from './parse.mjs';
 import { resolveDebateFolder, roomError } from './paths.mjs';
 import { commitAll, initRepo } from './project.mjs';
 import { readJson, writeFileAtomic, writeJsonAtomic } from './store.mjs';
+import { TRACKERS } from './trackers.mjs';
 
 export const MAX_NOTES = 20_000;
 const MAX_NAME = 40;
@@ -39,7 +40,7 @@ export class Brain {
     const paths = (existsSync(root) ? readdirSync(root) : []).filter(id => PATH_ID.test(id)).flatMap(id => {
       try {
         const saved = readJson(this.file(id, 'path.json'));
-        return saved ? [{ id, ...saved }] : [];
+        return saved ? [{ id, tracker: null, ...saved }] : [];
       } catch (error) {
         console.warn(`Desk: ${id}/path.json cannot be read (${error.message}).`);
         return [];
@@ -89,6 +90,10 @@ export class Brain {
       next.agents = AGENT_IDS.filter(a => change.agents.includes(a));
     }
     if (change.repo !== undefined) next.repo = change.repo === null ? null : resolveDebateFolder(change.repo, this.settings);
+    if (change.tracker !== undefined) {
+      if (change.tracker !== null && (path.kind === 'mix' || !TRACKERS.includes(change.tracker))) throw roomError('PATH_TRACKER_INVALID', 'A path can track calories, gym or weight. A mix cannot.');
+      next.tracker = change.tracker;
+    }
     if (change.archived !== undefined) {
       if (typeof change.archived !== 'boolean') throw roomError('PATH_ARCHIVED_INVALID');
       next.archived = change.archived;

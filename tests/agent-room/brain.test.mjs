@@ -29,7 +29,7 @@ test('nothing is created until the first path is', () => {
   assert.equal(existsSync(root), false);
   const work = brain.create({ name: '  Work ' });
   assert.match(work.id, /^work-[0-9a-f]{6}$/);
-  assert.deepEqual({ ...work, id: '', createdAt: '' }, { id: '', name: 'Work', kind: 'path', parent: null, looks: [], agents: ['codex', 'claude', 'agy'], repo: null, archived: false, createdAt: '' });
+  assert.deepEqual({ ...work, id: '', createdAt: '' }, { id: '', name: 'Work', kind: 'path', parent: null, looks: [], agents: ['codex', 'claude', 'agy'], repo: null, tracker: null, archived: false, createdAt: '' });
   assert.deepEqual(new Brain(brain.settings).list(), [work], 'another process reads the same thing');
 });
 
