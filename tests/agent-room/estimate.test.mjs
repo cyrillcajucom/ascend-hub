@@ -16,6 +16,7 @@ test('the preview shows what runs together, and no time without enough past sess
   assert.equal(view.turns, 9, 'a build and a second look for each part, and the summary');
   assert.deepEqual(view.minutes, [14, 28]);
   assert.ok(view.tokens.codex > view.tokens.agy);
+  assert.equal(view.builds, 5);
   const none = previewOf(tasks, { size: 3, coders, past: { ...past, sessions: 2 } });
   assert.deepEqual([none.minutes, none.tokens, none.turns], [null, null, 9]);
 });
@@ -44,8 +45,9 @@ test('a team\'s plan carries its preview, also after the owner changed it', { ti
     writeJsonAtomic(join(s.dir, 'state.json'), s.state);
     s.setPlan([{ id: 1, ...part('A', 'claude', ['a']) }, { id: 2, ...part('B', 'codex', ['b'], { after: [1] }) }], 'plan: owner edits');
     seen.push(s.state.plan.preview);
-  } });
+  }, quotaOf: agent => (agent === 'codex' ? { fiveHour: { usedPercent: 36, resetsAt: null }, weekly: null } : null) });
   assert.deepEqual(seen.map(p => p.steps), [[[1, 2]], [[1], [2]]]);
   assert.equal(seen[0].minutes, null);
+  assert.deepEqual([seen[0].builds, seen[0].room], [0, 'Codex 64%']);
   assert.equal(session.state.stage, 'gate-result');
 });

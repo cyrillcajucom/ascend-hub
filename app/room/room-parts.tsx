@@ -21,6 +21,8 @@ import { inlineSummary } from "./markdown-parse";
 import { DiffView } from "./workflow-panel";
 import { ProducedFiles } from "./produced-files";
 import { SkillProposal } from "./skill-proposal";
+import { chatLines, previewLines } from "./team-view";
+import { projectName } from "../../scripts/agent-room/project-name.mjs";
 import { coderHint } from "./scorecard-view";
 import { useScorecard } from "./use-scorecard";
 
@@ -28,6 +30,7 @@ export type Act = (path: string, body?: unknown) => Promise<void>;
 
 const GATE = "/api/room/sessions/current/gate";
 const RESUME = "/api/room/sessions/current/resume";
+const ANSWER = "/api/room/sessions/current/answer";
 
 export function StageSteps({ stage, paused, mode = "build" }: { stage: Stage; paused: boolean; mode?: SessionMode }) {
   return (
@@ -52,28 +55,35 @@ export function Transcript({ messages }: { messages: Message[] }) {
   return (
     <div ref={ref} className="agent-room-log" role="log" aria-label="Transcript"
       onScroll={event => { stick.current = nearBottom(event.currentTarget); }}>
-      {messages.map((m, i) => (m.from === "room"
+      {chatLines(messages).map(({ message: m, answers }, i) => (m.from === "room" && m.kind !== "ask"
         ? <p key={`${m.seq ?? m.at}-${i}`} className="room-note">{m.text}</p>
-        : <ChatMessage key={`${m.seq ?? m.at}-${i}`} message={m} />))}
+        : <ChatMessage key={`${m.seq ?? m.at}-${i}`} message={m} answers={answers} />))}
     </div>
   );
 }
 
 const LONG_MESSAGE = { chars: 1600, lines: 28 };
 
-function ChatMessage({ message: m }: { message: Message }) {
+// answers: what was said to a question one part of a team asked.
+function ChatMessage({ message: m, answers }: { message: Message; answers: Message[] }) {
   const line = messageLine(m);
   const long = m.text.length > LONG_MESSAGE.chars || m.text.split("\n").length > LONG_MESSAGE.lines;
   const [open, setOpen] = useState(!long);
   return (
     <Card size="sm" className="room-msg gap-1.5 bg-secondary-background px-4">
       <header>
-        <b className={`agent-room-name-${m.from}`}>{line.from}</b>
-        {line.to && <span className="agent-room-to">→ {line.to}</span>}
+        <b className={`agent-room-name-${m.kind === "ask" ? m.by : m.from}`}>{line.from}</b>
+        {line.to && <span className="agent-room-to">{m.kind === "ask" ? "asks" : "→"} {line.to}</span>}
         <time dateTime={m.at}>{new Date(m.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>
       </header>
       <div className={open ? "room-msg-body" : "room-msg-body is-folded"}><Markdown text={m.text} /></div>
       {long && <Button type="button" variant="neutral" size="xs" className="self-start" onClick={() => setOpen(o => !o)}>{open ? "Show less" : "Show more"}</Button>}
+      {answers.map(a => (
+        <div key={a.seq ?? a.at} className="room-msg-answer">
+          {a.from !== "room" && <b className={`agent-room-name-${a.from}`}>{AGENT_NAMES[a.from]} answers</b>}
+          <Markdown text={a.text} />
+        </div>
+      ))}
     </Card>
   );
 }
@@ -259,13 +269,25 @@ function SessionSets({ value, onChange }: { value: string[] | null; onChange: (s
   );
 }
 
+// How a request is worked on. auto: Hub looks at the task and suggests one of the others, which the owner then starts.
+export type How = "auto" | "one" | "team" | "debate" | "discuss";
+export const HOW_LABELS: Record<How, string> = { auto: "Let Hub choose", one: "One AI", team: "Team", debate: "Debate", discuss: "Discuss first" };
+const HOW_HINTS: Record<How, string> = {
+  auto: "Hub looks at the task, suggests a way, and you start it.",
+  one: "The AI with the most room left plans it and does it, one task at a time.",
+  team: "Parts are built at the same time, each with files of its own, and another AI looks at every part.",
+  debate: "They answer on their own, criticise each other, and a judge recommends. Nothing is built.",
+  discuss: "They talk first and propose who does what. Then they plan and build.",
+};
 export const TEMPLATE_LABELS ={ feature: "Feature", bugfix: "Bug fix", refactor: "Refactor", review: "Review only" } as const;
 
 // Everything a new session needs. The settings live in the side panel, the task in the composer under the chat.
 const noSubscribe = () => () => {};
 
 export function useBrief(agents?: Record<AgentId, Availability>, folders: string[] = [], repos: RepoChoice[] = [], buildsRoot = "D:\\ascend-builds", connectorChoices: ConnectorChoice[] = []) {
-  const [kind, setKind] = useState<SessionMode>("build");
+  const [chosenHow, setHow] = useState<How>("auto");
+  // How many parts a team builds at once; null: Hub decides.
+  const [size, setSize] = useState<number | null>(null);
   const [project, setProject] = useState("");
   const [task, setTask] = useState("");
   // The tray remote's "More options" opens /room?draft=<text>: the text lands in the prompt box once (during render, so
@@ -281,7 +303,6 @@ export function useBrief(agents?: Record<AgentId, Availability>, folders: string
   }, [drafted]);
   const [ownRoles, setOwnRoles] = useState(false);
   const [roles, setRoles] = useState<Roles>(DEFAULT_ROLES);
-  const [question, setQuestion] = useState("");
   const [folder, setFolder] = useState("");
   const [judge, setJudge] = useState<AgentId>("codex");
   const [claudeSubagents, setClaudeSubagents] = useState(true);
@@ -290,7 +311,6 @@ export function useBrief(agents?: Record<AgentId, Availability>, folders: string
   const [extraRepos, setExtraRepos] = useState<string[]>([]);
   const [check, setCheck] = useState<string | null>(null);
   const [limits, setLimits] = useState({ minutes: 120, turns: 80, rounds: 3 });
-  const [parallel, setParallel] = useState(false);
   const [raceGate, setRaceGate] = useState(false);
   const [keepGoing, setKeepGoing] = useState(false);
   const [advisers, setAdvisers] = useState(false);
@@ -308,7 +328,8 @@ export function useBrief(agents?: Record<AgentId, Availability>, folders: string
   const [connectors, setConnectors] = useState<string[]>([]);
   // A connector removed from settings since it was ticked is dropped.
   const chosenConnectors = connectors.filter(id => connectorChoices.some(c => c.id === id));
-  const missing = AGENT_IDS.filter(id => agents?.[id]?.state !== "ready");
+  const checking = !agents || AGENT_IDS.some(id => agents[id]?.state === "checking");
+  const missing = checking ? [] : AGENT_IDS.filter(id => agents[id].state !== "ready");
   const chosenFolder = folders.includes(folder) ? folder : folders[0] ?? "";
   const inRepo = where === "repo" && repos.length > 0;
   const chosenRepo = repos.find(r => r.dir === repoDir) ?? repos[0];
@@ -317,22 +338,38 @@ export function useBrief(agents?: Record<AgentId, Availability>, folders: string
   // The suggested command follows the chosen repo until the owner edits it.
   const checkCommand = check ?? (inRepo ? chosenRepo?.check ?? "" : "");
   const needsCheck = template === "bugfix" || template === "refactor";
+  // A bug fix goes step by step, and several repos share one plan: no team for those.
+  const teamFits = template !== "bugfix" && chosenExtras.length === 0;
+  const how = chosenHow === "team" && !teamFits ? "auto" : chosenHow;
+  const kind: SessionMode = how === "debate" ? "debate" : "build";
+  const review = kind === "build" && template === "review";
   const chosenModels = Object.fromEntries(Object.entries(models).filter(([, m]) => m.trim()).map(([a, m]) => [a, m.trim()]));
   // "Review only" runs through the read-only debate flow on the chosen repo, so nothing in it can change.
   const githubRef = github.trim();
   const reviewBody = githubRef && inRepo
     ? { mode: "debate", question: task, pr: githubRef, folder: chosenRepo?.dir, judge: "codex", subagents: { claude: claudeSubagents } }
     : { mode: "debate", question: `Code review only; do not change anything. Give prioritised findings with file and line references for: ${task}`, folder: chosenRepo?.dir ?? chosenFolder, judge: "codex", subagents: { claude: claudeSubagents } };
-  const body = kind === "debate"
-    ? { mode: "debate", question, folder: chosenFolder, judge, subagents: { claude: claudeSubagents } }
-    : template === "review" ? reviewBody : { template, models: chosenModels, project, task, ...(ownRoles ? { roles } : {}), subagents: { claude: claudeSubagents }, ...(inRepo ? { repo: chosenRepo?.dir } : {}), ...(chosenExtras.length ? { extraRepos: chosenExtras } : {}), ...(inRepo && githubRef ? { issue: githubRef } : {}), ...(checkCommand.trim() ? { check: checkCommand.trim() } : {}), ...(lint.trim() ? { lint: lint.trim() } : {}), ...(coverage.trim() ? { coverage: coverage.trim() } : {}), limits, ...(parallel && template !== "bugfix" ? { parallel } : {}), ...(raceGate ? { raceGate } : {}), ...(keepGoing ? { keepGoing } : {}), ...(advisers ? { advisers } : {}),...(preview.command.trim() && preview.url.trim() ? { preview: { command: preview.command.trim(), url: preview.url.trim() } } : {}), ...(sessionSets ? { roleSets: sessionSets } : {}), ...(chosenConnectors.length ? { connectors: chosenConnectors } : {}), ...(attachments.length ? { attachments: attachments.map(({ name, data }) => ({ name, data })) } : {}) };
-  // valid: the form is complete; canStart also needs every agent ready. A queued or scheduled session checks readiness when it starts.
+  const debateFolder = inRepo && chosenRepo && folders.includes(chosenRepo.dir) && kind === "build" ? chosenRepo.dir : chosenFolder;
+  // What starts for a way; text differs from the prompt box when the owner's words "as a team" were taken out of it.
+  const bodyFor = (way: Exclude<How, "auto">, text = task) => (way === "debate"
+    ? { mode: "debate", question: text, folder: debateFolder, judge, subagents: { claude: claudeSubagents } }
+    : review ? reviewBody : { template, models: chosenModels, project: project.trim() || projectName(text), task: text, ...(way === "one" || way === "team" ? { way } : {}), ...(way === "team" && size ? { team: { size } } : {}), ...(ownRoles ? { roles } : {}), subagents: { claude: claudeSubagents }, ...(inRepo ? { repo: chosenRepo?.dir } : {}), ...(chosenExtras.length ? { extraRepos: chosenExtras } : {}), ...(inRepo && githubRef ? { issue: githubRef } : {}), ...(checkCommand.trim() ? { check: checkCommand.trim() } : {}), ...(lint.trim() ? { lint: lint.trim() } : {}), ...(coverage.trim() ? { coverage: coverage.trim() } : {}), limits, ...(raceGate ? { raceGate } : {}), ...(keepGoing ? { keepGoing } : {}), ...(advisers ? { advisers } : {}),...(preview.command.trim() && preview.url.trim() ? { preview: { command: preview.command.trim(), url: preview.url.trim() } } : {}), ...(sessionSets ? { roleSets: sessionSets } : {}), ...(chosenConnectors.length ? { connectors: chosenConnectors } : {}), ...(attachments.length ? { attachments: attachments.map(({ name, data }) => ({ name, data })) } : {}) });
+  // valid: the form is complete; canStart also needs enough AIs. A queued or scheduled session checks readiness when it starts.
   const valid = !(kind === "debate" && !chosenFolder) && !(kind === "build" && needsCheck && !checkCommand.trim());
-  const canStart = missing.length === 0 && valid;
+  const canDebate = Boolean(debateFolder) && missing.length < 2;
+  const canStart = valid && !checking && missing.length < (kind === "debate" || review ? 2 : AGENT_IDS.length);
+  // Fills the form with something decided elsewhere; dir: the folder it is about, when Hub can build in it.
+  const fill = (text: string, dir: string) => {
+    const known = repos.some(r => r.dir === dir);
+    setHow("auto"); setTask(text); setTemplate("feature"); setCheck(null);
+    setWhere(known ? "repo" : "new");
+    if (known) setRepoDir(dir);
+  };
   return {
-    kind, setKind, project, setProject, task, setTask, ownRoles, setOwnRoles, roles, setRoles, question, setQuestion, chosenFolder, setFolder,
+    how, setHow, size, setSize, teamFits, canDebate, debateFolder, review, bodyFor, fill, checking,
+    kind, project, setProject, task, setTask, ownRoles, setOwnRoles, roles, setRoles, chosenFolder, setFolder,
     judge, setJudge, claudeSubagents, setClaudeSubagents, setWhere, inRepo, chosenRepo, setRepoDir, chosenExtras, setExtraRepos, checkCommand, setCheck, limits, setLimits,
-    parallel, setParallel, raceGate, setRaceGate, keepGoing, setKeepGoing, advisers, setAdvisers, attachments, setAttachments, lint, setLint, coverage, setCoverage, github, setGithub, template, setTemplate, models, setModels, preview, setPreview, sessionSets, setSessionSets, connectorChoices, chosenConnectors, setConnectors, needsCheck, missing, body, valid, canStart, folders, repos, buildsRoot,
+    raceGate, setRaceGate, keepGoing, setKeepGoing, advisers, setAdvisers, attachments, setAttachments, lint, setLint, coverage, setCoverage, github, setGithub, template, setTemplate, models, setModels, preview, setPreview, sessionSets, setSessionSets, connectorChoices, chosenConnectors, setConnectors, needsCheck, missing, valid, canStart, folders, repos, buildsRoot,
   };
 }
 export type Brief = ReturnType<typeof useBrief>;
@@ -344,16 +381,30 @@ export function BriefSettings({ brief: b, quotaWarning }: { brief: Brief; quotaW
     : `${b.checkCommand.trim() ? "checks on" : "no checks"} · ${b.limits.minutes} min`;
   return (
     <>
-      <SideSection title="New session" value={b.kind === "debate" ? "Debate" : TEMPLATE_LABELS[b.template]} open>
-        <div className="agent-room-kind" role="radiogroup" aria-label="Session type">
-          <label><input type="radio" name="room-kind" checked={b.kind === "build"} onChange={() => b.setKind("build")} /> Build</label>
-          <label><input type="radio" name="room-kind" checked={b.kind === "debate"} onChange={() => b.setKind("debate")} /> Debate</label>
-        </div>
+      <SideSection title="New session" value={b.review ? TEMPLATE_LABELS.review : HOW_LABELS[b.how]} open>
+        {!b.review && (
+          <fieldset className="agent-room-how">
+            <legend>How should it work?</legend>
+            {(Object.keys(HOW_LABELS) as How[]).map(way => (
+              <label key={way}><input type="radio" name="room-how" checked={b.how === way} disabled={way === "team" && !b.teamFits} onChange={() => b.setHow(way)} /> {HOW_LABELS[way]}</label>
+            ))}
+            <small>{HOW_HINTS[b.how]}{b.teamFits ? "" : " A bug fix or several repos go without a team."}</small>
+          </fieldset>
+        )}
+        {b.how === "team" && !b.review && (
+          <label>How many at once
+            <NativeSelect className="w-full" value={b.size ?? ""} onChange={e => b.setSize(Number(e.target.value) || null)}>
+              <NativeSelectOption value="">Hub decides: 2 or 3</NativeSelectOption>
+              {[2, 3, 4, 5, 6].map(n => <NativeSelectOption key={n} value={n}>{n}</NativeSelectOption>)}
+            </NativeSelect>
+            {(b.size ?? 0) > 4 && <small className="is-problem">This uses your plans much faster, and more is often worse.</small>}
+          </label>
+        )}
         {b.kind === "build" ? (
           <>
             <label>Kind of work
               <NativeSelect className="w-full" value={b.template} onChange={e => b.setTemplate(e.target.value as Brief["template"])}>
-                <NativeSelectOption value="feature">Feature: discuss, plan, build</NativeSelectOption>
+                <NativeSelectOption value="feature">Feature: plan, then build</NativeSelectOption>
                 <NativeSelectOption value="bugfix">Bug fix: failing test first</NativeSelectOption>
                 <NativeSelectOption value="refactor">Refactor: behaviour must not change</NativeSelectOption>
                 <NativeSelectOption value="review">Review only: findings, no edits</NativeSelectOption>
@@ -383,7 +434,7 @@ export function BriefSettings({ brief: b, quotaWarning }: { brief: Brief; quotaW
             )}
             <label title={b.inRepo ? `Works on branch room/<name>-… in its own worktree; ${b.chosenRepo?.dir} is untouched until you merge.` : `Built in ${b.buildsRoot}\\<name> as its own git repository.`}>
               {b.inRepo ? "Branch name" : "Project name"}
-              <Input form={BRIEF_FORM} value={b.project} onChange={e => b.setProject(e.target.value)} pattern="[a-z0-9][a-z0-9\-]{0,39}" required placeholder={b.inRepo ? "fix-login" : "todo-system"} />
+              <Input form={BRIEF_FORM} value={b.project} onChange={e => b.setProject(e.target.value)} pattern="[a-z0-9][a-z0-9\-]{0,39}" placeholder={b.task.trim() ? projectName(b.task) : b.inRepo ? "fix-login" : "todo-system"} />
             </label>
             {b.inRepo && (
               <label title={b.template === "review" ? "The agents review this pull request's diff. Afterwards you can post their verdict to it as a comment." : "The room reads this issue with gh and adds it to the task. The prompt box may then stay empty."}>
@@ -449,11 +500,6 @@ export function BriefSettings({ brief: b, quotaWarning }: { brief: Brief; quotaW
               <label>Turns <Input className="h-9" type="number" min={1} max={500} value={b.limits.turns} onChange={e => b.setLimits(l => ({ ...l, turns: Number(e.target.value) }))} /></label>
               <label>Rounds <Input className="h-9" type="number" min={1} max={10} value={b.limits.rounds} onChange={e => b.setLimits(l => ({ ...l, rounds: Number(e.target.value) }))} /></label>
             </fieldset>
-            {b.template !== "bugfix" && (
-              <label className="agent-room-check" title="Independent tasks run at once in their own worktrees, then merge one at a time with checks after each.">
-                <Checkbox checked={b.parallel} onCheckedChange={checked => b.setParallel(checked)} /> Parallel tasks (experimental)
-              </label>
-            )}
             <label className="agent-room-check" title="When several coders race a task and more than one attempt passes, the room shows their changes side by side and waits for you to keep one.">
               <Checkbox checked={b.raceGate} onCheckedChange={checked => b.setRaceGate(checked)} /> Let me pick race winners
             </label>
@@ -512,15 +558,49 @@ const sizeLabel = (n: number) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n 
 // bottom left and send at its bottom right, and the kind of work and Schedule on a line under it. The side panel's
 // fields belong to this form.
 // busy: a session runs, so the form queues the next one instead of starting it.
+type Way = Exclude<How, "auto" | "discuss">;
+type Choice = { asked: string; way: Way; why: string; parts: string[]; text: string; send: (body: unknown) => void };
+
+// What Hub suggests for this task, with the other ways beside it.
+function WayChoice({ choice, brief: b, busy }: { choice: Choice; brief: Brief; busy: boolean }) {
+  const can = (way: Way) => (way === "team" ? b.teamFits : way !== "debate" || b.canDebate);
+  const way = can(choice.way) ? choice.way : "one";
+  const others = (["one", "team", "debate"] as const).filter(w => w !== way && can(w));
+  return (
+    <div className="agent-room-gate" role="status">
+      <p><b>{way === "one" ? "One AI" : way === "team" ? "A team" : "A debate"}.</b> {way === choice.way ? choice.why : `Hub would choose ${choice.way === "team" ? "a team" : "a debate"}, but that does not work with these settings.`}</p>
+      {way === "team" && choice.parts.length > 0 && <p>Parts: {choice.parts.join(", ")}</p>}
+      {way === "debate" && <p>Nothing is built. They may read <code>{b.debateFolder}</code>.</p>}
+      <Button type="button" size="sm" autoFocus onClick={() => choice.send(b.bodyFor(way, choice.text))}>{busy ? "Add to queue" : "Start"}: {HOW_LABELS[way]}</Button>
+      {others.map(w => <Button key={w} type="button" size="sm" variant="neutral" onClick={() => choice.send(b.bodyFor(w, choice.text))}>{HOW_LABELS[w]}</Button>)}
+    </div>
+  );
+}
+
 export function BriefComposer({ brief: b, act, busy = false }: { brief: Brief; act: Act; busy?: boolean }) {
   const build = b.kind === "build";
   const [at, setAt] = useState("");
   const [repeat, setRepeat] = useState<"once" | "daily" | "weekdays">("once");
-  const hasText = Boolean((build ? b.task : b.question).trim() || (build && b.inRepo && b.github.trim()));
+  const hasText = Boolean(b.task.trim() || (build && b.inRepo && b.github.trim()));
   // Attachments only travel with a session started now.
   const canWait = b.valid && hasText && b.attachments.length === 0;
   const attachable = build && b.template !== "review";
   const picker = useRef<HTMLInputElement>(null);
+  const [choice, setChoice] = useState<Choice | null>(null);
+  const [choosing, setChoosing] = useState(false);
+  // Starts, queues or schedules it. When Hub chooses, the owner sees the choice first.
+  const go = async (send: Choice["send"]) => {
+    const asked = b.task;
+    if (b.how !== "auto" || b.review) return send(b.bodyFor(b.how === "auto" ? "one" : b.how));
+    if (!asked.trim()) return send(b.bodyFor("discuss")); // only a GitHub issue, which nobody has read yet
+    setChoosing(true);
+    setProblem(null);
+    const res = await fetch("/api/room/way", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: asked }) }).catch(() => null);
+    const said = await res?.json().catch(() => null) as (Omit<Choice, "asked" | "send"> & { message?: string }) | null;
+    setChoosing(false);
+    if (res?.ok && said?.way) setChoice({ ...said, asked, send });
+    else setProblem(said?.message ?? "Hub could not choose. Pick a way yourself under New session.");
+  };
   const [problem, setProblem] = useState<string | null>(null);
   // Adds run one after another from the latest list, so a paste and a pick close together both land.
   const latest = useRef(b.attachments);
@@ -535,7 +615,8 @@ export function BriefComposer({ brief: b, act, busy = false }: { brief: Brief; a
     }).catch(() => setProblem("A file could not be read."));
   };
   return (
-    <form id={BRIEF_FORM} className="agent-room-composer" onSubmit={e => { e.preventDefault(); void (busy ? act("/api/room/queue", { body: b.body }) : act("/api/room/sessions", b.body)); }}>
+    <form id={BRIEF_FORM} className="agent-room-composer" onSubmit={e => { e.preventDefault(); if (!choosing) void go(body => void (busy ? act("/api/room/queue", { body }) : act("/api/room/sessions", body))); }}>
+      {choice && choice.asked === b.task && b.how === "auto" && <WayChoice choice={choice} brief={b} busy={busy} />}
       <div className="agent-room-composer-box">
         {attachable && b.attachments.length > 0 && (
           <ul className="agent-room-attachments" aria-label="Attachments">
@@ -547,7 +628,7 @@ export function BriefComposer({ brief: b, act, busy = false }: { brief: Brief; a
             ))}
           </ul>
         )}
-        <Textarea className="min-h-12 resize-none border-0 bg-transparent p-0 focus-visible:ring-0 focus-visible:ring-offset-0" value={build ? b.task : b.question} onChange={e => (build ? b.setTask : b.setQuestion)(e.target.value)} maxLength={4000} required={!(build && b.inRepo && b.github.trim())} rows={3}
+        <Textarea className="min-h-12 resize-none border-0 bg-transparent p-0 focus-visible:ring-0 focus-visible:ring-offset-0" value={b.task} onChange={e => b.setTask(e.target.value)} maxLength={4000} required={!(build && b.inRepo && b.github.trim())} rows={3}
           onKeyDown={e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && b.canStart) e.currentTarget.form?.requestSubmit(); }}
           onPaste={e => {
             const images = [...e.clipboardData.files].filter(f => f.type.startsWith("image/"));
@@ -555,7 +636,7 @@ export function BriefComposer({ brief: b, act, busy = false }: { brief: Brief; a
             e.preventDefault();
             void add(images, true);
           }}
-          placeholder={build ? (b.inRepo ? "What should they build? @path/to/file and @diff point at your repo" : "What should they build?") : "What should they debate?"} aria-label={build ? "What should they build?" : "What should they debate?"} />
+          placeholder={build ? (b.inRepo ? "What should they build? @path/to/file and @diff point at your repo" : b.how === "auto" ? "What should they build or decide?" : "What should they build?") : "What should they debate?"} aria-label={build ? "What should they build?" : "What should they debate?"} />
         <div className="agent-room-composer-bar">
           {attachable && (
             <>
@@ -563,14 +644,14 @@ export function BriefComposer({ brief: b, act, busy = false }: { brief: Brief; a
               <button type="button" className="agent-room-composer-icon" aria-label="Attach files" onClick={() => picker.current?.click()} title="Attach a screenshot, a PDF spec or notes (or paste an image into the box)"><Plus size={18} aria-hidden="true" /></button>
             </>
           )}
-          <button type="submit" className="agent-room-composer-send" disabled={busy ? !canWait : !b.canStart} aria-label={busy ? "Add to queue" : "Start"} title={busy ? "Add to queue: starts when the running session ends" : "Start (Ctrl+Enter)"}>
+          <button type="submit" className="agent-room-composer-send" disabled={choosing || (busy ? !canWait : !b.canStart)} aria-label={busy ? "Add to queue" : "Start"} title={busy ? "Add to queue: starts when the running session ends" : "Start (Ctrl+Enter)"}>
             {busy ? <ListPlus size={18} aria-hidden="true" /> : <ArrowUp size={18} aria-hidden="true" />}
           </button>
         </div>
       </div>
       {problem && <p role="alert" className="agent-room-error">{problem}</p>}
       <div className="agent-room-composer-meta">
-        <small>{b.missing.length > 0 ? `Waiting for: ${b.missing.map(id => AGENT_NAMES[id]).join(", ")}` : build ? `${TEMPLATE_LABELS[b.template]} · ${b.inRepo ? "existing repo" : "new project"}` : "Debate · read-only"}</small>
+        <small role="status">{choosing ? "Hub is choosing…" : b.checking ? "Checking which AIs are ready…" : build ? `${TEMPLATE_LABELS[b.template]} · ${b.inRepo ? "existing repo" : "new project"}` : "Debate · read-only"}{b.missing.length > 0 ? ` · Not ready: ${b.missing.map(id => AGENT_NAMES[id]).join(", ")}` : ""}</small>
         <details className="agent-room-schedule">
           <summary>Schedule</summary>
           <label>First run <input type="datetime-local" value={at} onChange={e => setAt(e.target.value)} /></label>
@@ -581,7 +662,7 @@ export function BriefComposer({ brief: b, act, busy = false }: { brief: Brief; a
           </label>
           <Button type="button" size="sm" variant="neutral" disabled={!canWait || !at}
             title={b.attachments.length ? "Attachments only travel with a session started now" : "Adds the session to the queue at this time"}
-            onClick={() => void act("/api/room/schedules", { body: b.body, at: new Date(at).toISOString(), repeat })}>Schedule</Button>
+            onClick={() => void go(body => void act("/api/room/schedules", { body, at: new Date(at).toISOString(), repeat }))}>Schedule</Button>
         </details>
       </div>
     </form>
@@ -633,12 +714,14 @@ function RolesGate({ initial, act }: { initial: Roles; act: Act }) {
   );
 }
 
-function PlanGate({ tasks, coders, act }: { tasks: PlanTask[]; coders: AgentId[]; act: Act }) {
-  const [draft, setDraft] = useState(tasks.map(t => ({ title: t.title, assignee: t.assignee, description: t.description, race: t.race === true, after: t.after, role: t.role, repo: t.repo })));
+function PlanGate({ plan, coders, act }: { plan: NonNullable<SessionView["plan"]>; coders: AgentId[]; act: Act }) {
+  const { tasks } = plan;
+  const [draft, setDraft] = useState(tasks.map(t => ({ title: t.title, assignee: t.assignee, description: t.description, race: t.race === true, after: t.after, role: t.role, repo: t.repo, owns: t.owns?.join("\n") })));
   const update = (index: number, patch: Partial<(typeof draft)[number]>) => setDraft(d => d.map((t, j) => (j === index ? { ...t, ...patch } : t)));
   return (
     <div className="agent-room-gate">
-      <p>Review the plan. You can change titles and assignees.</p>
+      <p>Review the plan. You can change titles and assignees{tasks.some(t => t.owns) ? ", and the files that only this part may change: one file or folder on each line, a dot for everything" : ""}.</p>
+      {plan.preview && <ul className="room-plan-preview">{previewLines(plan).map(line => <li key={line}>{line}</li>)}</ul>}
       <ol className="agent-room-plan-edit">
         {draft.map((t, i) => (
           <li key={i}>
@@ -646,24 +729,55 @@ function PlanGate({ tasks, coders, act }: { tasks: PlanTask[]; coders: AgentId[]
             <AgentSelect label={`Task ${i + 1} assignee`} value={t.assignee} options={coders} onChange={assignee => update(i, { assignee })} />
             {t.role && <Badge variant="neutral" title="Role set: the coder gets this set's skills">{t.role}</Badge>}
             {t.repo && <Badge variant="neutral" title="This task works in this repo's worktree">{t.repo}</Badge>}
-            {coders.length > 1 && (
+            {coders.length > 1 && t.owns === undefined && (
               <label className="agent-room-check" title="Every coder attempts this task in its own worktree; the checks and a judge pick the best attempt.">
                 <Checkbox checked={t.race} onCheckedChange={checked => update(i, { race: checked })} /> Race all coders
               </label>
             )}
             {t.after && <small>Starts after task {t.after.join(", ")}</small>}
             <p>{t.description}</p>
+            {t.owns !== undefined && (
+              <label className="room-plan-owns">Its files
+                <Textarea aria-label={`Files of part ${i + 1}`} value={t.owns} rows={Math.min(6, t.owns.split("\n").length)} spellCheck={false} onChange={e => update(i, { owns: e.target.value })} />
+              </label>
+            )}
           </li>
         ))}
       </ol>
-      <Button size="sm" onClick={() => act(GATE, { gate: "plan", decision: "approve", plan: { tasks: draft } })}>Approve plan</Button>
+      <Button size="sm" onClick={() => act(GATE, { gate: "plan", decision: "approve", plan: { tasks: draft.map(t => ({ ...t, owns: t.owns?.split("\n").map(p => p.trim()).filter(Boolean) })) } })}>Approve plan</Button>
     </div>
+  );
+}
+
+// One part of a team needs the owner's answer; the others work on.
+function QuestionBox({ session, act }: { session: SessionView; act: Act }) {
+  const [text, setText] = useState("");
+  const { n, summary } = session.attention!;
+  const more = (session.questions ?? []).filter(q => q.waiting && q.n !== n).length;
+  return (
+    <form className="agent-room-gate" role="alert" onSubmit={e => { e.preventDefault(); void act(ANSWER, { n, text: text.trim() }); }}>
+      <p>{summary}</p>
+      <Textarea aria-label="Your answer" value={text} maxLength={2000} rows={2} required onChange={e => setText(e.target.value)} placeholder="Your answer. Only this part waits for it." />
+      <Button type="submit" size="sm" disabled={!text.trim()}>Send</Button>
+      {more > 0 && <small>{more} more after this one.</small>}
+    </form>
   );
 }
 
 function PausePanel({ session, act }: { session: SessionView; act: Act }) {
   const coders = session.roles?.coders ?? [];
-  const [agent, setAgent] = useState<AgentId>(coders[0] ?? "claude");
+  const stuck = session.plan?.tasks.find(t => t.id === session.pause?.task)?.assignee;
+  const [agent, setAgent] = useState<AgentId>(coders.find(c => c !== stuck) ?? coders[0] ?? "claude");
+  if (session.pause?.kind === "strays") {
+    return (
+      <div className="agent-room-gate" role="alert">
+        <p>Paused: {session.pause.reason}</p>
+        <Button size="sm" onClick={() => act(RESUME, { action: "allow" })}>Allow these files</Button>
+        <Button size="sm" variant="neutral" onClick={() => act(RESUME, { action: "retry" })}>Send back</Button>
+        <Button size="sm" variant="danger" onClick={() => act(RESUME, { action: "stop" })}>Stop</Button>
+      </div>
+    );
+  }
   return (
     <div className="agent-room-gate" role="alert">
       <p>Paused: {session.pause?.reason}</p>
@@ -789,7 +903,8 @@ function GateBarInner({ session, act }: { session: SessionView; act: Act }) {
   // Seeded once per gate (GateBar keys this by stage), so polling cannot undo the owner's edits.
   const [proposal] = useState(() => session.attention?.memory ?? []);
   const [memory, setMemory] = useState(proposal);
-  if (session.pause) return <PausePanel session={session} act={act} />;
+  if (session.attention?.kind === "question") return <QuestionBox key={session.attention.n} session={session} act={act} />;
+  if (session.pause) return <PausePanel key={session.pause.at} session={session} act={act} />;
   const options = session.attention?.options ?? [];
   // The same words Vision speaks, so the page and the voice assistant agree.
   const summary = session.attention?.summary ? <div className="agent-room-summary"><Markdown text={inlineSummary(session.attention.summary)} /></div> : null;
@@ -797,7 +912,7 @@ function GateBarInner({ session, act }: { session: SessionView; act: Act }) {
     return <>{summary}<RolesGate key={session.id} initial={session.roles} act={act} /><ChangeRequest key={`${session.id}-roles`} gate="roles" options={options} act={act} /></>;
   }
   if (session.stage === "gate-plan" && session.plan) {
-    return <>{summary}<PlanGate key={session.id} tasks={session.plan.tasks} coders={session.roles?.coders ?? []} act={act} /><ChangeRequest key={`${session.id}-plan`} gate="plan" options={options} act={act} /></>;
+    return <>{summary}<PlanGate key={session.id} plan={session.plan} coders={session.roles?.coders ?? []} act={act} /><ChangeRequest key={`${session.id}-plan`} gate="plan" options={options} act={act} /></>;
   }
   if (session.stage === "gate-race" && session.plan) {
     const task = session.plan.tasks.find(t => t.id === session.raceTask);

@@ -173,7 +173,7 @@ function readSession(dataDir, id) {
   if (!state) return null;
   // Sessions stopped before stop() reset its task still say "running" on disk; a finished session runs nothing.
   const plan = state.plan && TERMINAL.has(state.stage)
-    ? { ...state.plan, tasks: state.plan.tasks.map(t => (t.status === 'running' || t.status === 'review' ? { ...t, status: 'pending' } : t)) } : state.plan;
+    ? { ...state.plan, tasks: state.plan.tasks.map(t => (['running', 'review', 'built', 'waiting'].includes(t.status) ? { ...t, status: 'pending' } : t)) } : state.plan;
   return { ...state, plan, active: null, attention: null, transcript: readJsonLines(join(dir, 'transcript.jsonl')).slice(-200) };
 }
 

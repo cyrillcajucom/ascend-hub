@@ -28,6 +28,14 @@ test('the lead is the TV that needs you, then one at work', () => {
   assert.deepEqual([quiet.lead, quiet.needs, quiet.running, quiet.buildsRoot], [null, null, false, 'D:\\builds']);
 });
 
+test('in a team every AI at work is live on its own part, and a question asks for you', () => {
+  const tasks = [task(1, { status: 'running', title: 'UI' }), task(2, { status: 'running', title: '3D', assignee: 'agy' })];
+  const working = [{ task: 1, agent: 'claude', activity: 'editing', since: '2026-10-27T10:00:00Z' }, { task: 2, agent: 'agy', activity: 'editing', since: '2026-10-27T10:03:00Z' }];
+  const team = session({ active: null, team: { size: 2 }, plan: { tasks }, working });
+  assert.deepEqual(view({ session: team }).tvs.map(t => [t.bug, t.sub]), [['IDLE', 'orchestrator'], ['LIVE', 'task 1/2 · UI · 4m'], ['LIVE', 'task 2/2 · 3D · 1m']]);
+  assert.equal(view({ session: { ...team, questions: [{ n: 1, task: 1, waiting: true }] } }).needs, 'answer a question');
+});
+
 test('a stale probe says when it checked', () => {
   const stale = view({ probedAt: NOW - 12 * 60_000 });
   assert.equal(stale.tvs[0].stale, true);

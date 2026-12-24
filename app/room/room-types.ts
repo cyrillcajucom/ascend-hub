@@ -12,7 +12,8 @@ export type SessionMode = "build" | "debate";
 export const TERMINAL_STAGES: Stage[] = ["done", "rejected", "stopped"];
 export const BOARD_STAGES: Stage[] = ["build", "gate-race", "finish", "gate-result", "done", "rejected", "stopped"];
 
-export type TaskStatus = "pending" | "running" | "review" | "done" | "skipped";
+// built and waiting only exist in a team: ready to be merged, and waiting for the owner's answer.
+export type TaskStatus = "pending" | "running" | "review" | "built" | "waiting" | "done" | "skipped";
 export type CheckResult = { ok: boolean; code: number | null; ms: number; output: string };
 // The optional lint and coverage commands after a task's checks; information only, never blocking the task.
 export type LintResult = { ok: boolean; code: number | null; ms: number; summary: string };
@@ -22,11 +23,16 @@ export type CoverageResult = { ok: boolean; ms: number; percent: number | null }
 export type RaceResult = { attempts: { agent: AgentId; ok: boolean; commit: string | null; why: string }[]; winner: AgentId | null; reason: string;
   pick?: AgentId; pending?: { base: string; attempts: { agent: AgentId; branch: string; commit: string; check: CheckResult | null }[] } };
 export type PlanTask = { id: number; title: string; assignee: AgentId; description: string; status: TaskStatus; attempts: number; commit: string | null; notes: string; check?: CheckResult; lint?: LintResult; coverage?: CoverageResult; race?: boolean; raced?: RaceResult; after?: number[]; role?: string; repo?: string;
+  // In a team: the files only this part may change, what another AI found in it, its rounds, and what it needs the owner for.
+  owns?: string[]; rounds?: number; held?: { kind: string; reason: string };
+  look?: { agent: AgentId; ok: boolean; notes: string; skipped?: undefined } | { agent?: undefined; skipped: string };
   // The skill folders each agent opened while working on or reviewing this task (Antigravity's reads are not reported).
   skillsRead?: Partial<Record<AgentId, string[]>> };
 export type Message = {
   at: string; from: AgentId | "room"; text: string;
-  seq?: number; to?: AgentId[]; kind?: "assign" | "subagent"; by?: AgentId; sub?: string;
+  seq?: number; to?: AgentId[]; kind?: "assign" | "subagent" | "ask"; by?: AgentId; sub?: string;
+  // The plan task it is about, and the question it asks or answers.
+  task?: number; ask?: number;
   usage?: { tokens: number; costUsd: number | null };
 };
 export type Availability = { state: "checking" | "ready" | "offline"; detail?: string };
@@ -40,6 +46,9 @@ export type RoomStatus = {
   quota?: Partial<Record<AgentId, AgentQuota>>; quotaWarning?: string | null;
 };
 
+// What a team's plan will take: the parts that run together, step by step, and a rough time and use from this PC's own builds.
+export type PlanPreview = { steps: number[][]; turns: number; minutes: [number, number] | null; tokens: Partial<Record<AgentId, number>> | null; builds: number; room: string };
+
 export type SessionView = {
   id: string;
   mode?: SessionMode;
@@ -50,9 +59,19 @@ export type SessionView = {
   task: string;
   stage: Stage;
   roles: Roles | null;
-  plan: { tasks: PlanTask[] } | null;
+  plan: { tasks: PlanTask[]; preview?: PlanPreview } | null;
+  // The AIs that were ready when it started.
+  agents?: AgentId[];
+  // A team builds parts at once: size is what the owner chose, working the turns on parts that run now.
+  team?: { size: number | null } | null;
+  working?: { task: number; agent: AgentId; activity: string; since: string }[];
+  questions?: { n: number; task: number; to: number | "owner"; question: string; answer: string | null; by: AgentId | "owner" | "executive" | null; at: string; waiting?: boolean; closed?: boolean }[];
+  // Until when an AI rests after it hit a limit.
+  resting?: Partial<Record<AgentId, string>>;
+  // What every AI picked in a debate that ended early.
+  agreed?: string | null;
   // retryAt: when a rate-limit pause resumes by itself (null once it waits for the owner).
-  pause: { reason: string; at: string; kind?: "turns" | "minutes" | "rounds" | "baseline" | "guard" | "rate-limit"; task?: number; agent?: AgentId; retryAt?: string | null } | null;
+  pause: { reason: string; at: string; kind?: "turns" | "minutes" | "rounds" | "baseline" | "guard" | "rate-limit" | "question" | "strays" | "stuck" | "nothing-ready"; files?: string[]; task?: number; agent?: AgentId; retryAt?: string | null } | null;
   limits?: { minutes: number; turns: number; rounds: number };
   template?: "feature" | "bugfix" | "refactor";
   models?: Partial<Record<AgentId, string>>;
@@ -85,7 +104,7 @@ export type SessionView = {
   pr?: { number: number; title: string; url: string; base: string; head: string; posted: string | null };
   raceTask?: number;
   skillProposal?: { name: string; description: string; body: string } | null;
-  attention?: { kind: "gate" | "pause"; gate?: "roles" | "plan" | "race" | "result"; summary: string; options: string[]; decisions: string[]; memory?: string[] } | null;
+  attention?: { kind: "gate" | "pause" | "question"; n?: number; task?: number; gate?: "roles" | "plan" | "race" | "result"; summary: string; options: string[]; decisions: string[]; memory?: string[] } | null;
 };
 
 export function rolesOf(agent: AgentId, roles: Roles | null): string[] {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import test from "node:test";
+import { POST as chooseWay } from "../../app/api/room/way/route";
 import { foreignHost, forwardFileFromRoom, forwardToRoom, readCommand, roomConnection } from "../../app/room/room-proxy";
 
 test("connection comes from the .env.local values workerd exposes", () => {
@@ -83,4 +84,11 @@ test("downloads pass through as bytes with their type and file name", async () =
   assert.ok(Buffer.from(await res.arrayBuffer()).equals(bytes), "binary bytes survive the proxy");
   assert.equal((await forwardFileFromRoom("/x", 5000, null)).status, 503);
   server.close();
+});
+
+test("the page can ask how to work on something, another site cannot", async () => {
+  const url = "http://127.0.0.1:5173/api/room/way";
+  const ask = (headers: Record<string, string>) => chooseWay(new Request(url, { method: "POST", headers, body: JSON.stringify({ text: "x" }) }));
+  assert.equal((await ask({ host: "127.0.0.1:5173", origin: "http://evil.example" })).status, 403);
+  assert.equal((await ask({ host: "evil.example:5173" })).status, 403);
 });

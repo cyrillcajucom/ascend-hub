@@ -2,7 +2,8 @@
 import { useState, type CSSProperties } from "react";
 import { Markdown } from "./markdown";
 import { AGENT_COLORS, debateRounds, messageLine, type DebateRound } from "./deck/deck-view";
-import { AGENT_IDS, AGENT_NAMES, type SessionView } from "./room-types";
+import { Button } from "@/components/neo/button";
+import { AGENT_NAMES, type SessionView } from "./room-types";
 
 const ROUNDS: DebateRound[] = ["opening", "critique", "verdict"];
 const LABEL: Record<DebateRound, string> = { opening: "Opening", critique: "Critique", verdict: "Verdict" };
@@ -13,7 +14,8 @@ function Verdict({ text }: { text: string }) {
   );
 }
 
-export function DebateView({ session }: { session: SessionView }) {
+// onBuild: fills the start form with the question and the recommendation.
+export function DebateView({ session, onBuild }: { session: SessionView; onBuild?: () => void }) {
   const rounds = debateRounds(session);
   const [picked, setPicked] = useState<DebateRound | null>(null);
   const live: DebateRound = rounds.live === "done" ? "verdict" : rounds.live;
@@ -33,9 +35,11 @@ export function DebateView({ session }: { session: SessionView }) {
       </div>
       {round === "verdict" ? (
         rounds.verdict ? <Verdict text={rounds.verdict} /> : <p className="agent-room-hint">The judge has not written the verdict yet.</p>
+      ) : round === "critique" && rounds.agreed ? (
+        <p className="agent-room-hint">All picked the same answer ({rounds.agreed}), so there was no critique round.</p>
       ) : (
         <div className="agent-room-debate-cards">
-          {AGENT_IDS.map(id => {
+          {rounds.agents.map(id => {
             const message = rounds[round][id];
             const speaking = rounds.speaking === id && rounds.live === round;
             const line = message ? messageLine(message) : null;
@@ -61,6 +65,7 @@ export function DebateView({ session }: { session: SessionView }) {
       )}
       <div className="agent-room-judge">
         <b>JUDGE · {AGENT_NAMES[rounds.judge]}</b> <span>{judgeStatus}</span>
+        {onBuild && <Button type="button" size="sm" className="ml-auto" onClick={onBuild}>Build this</Button>}
       </div>
     </div>
   );

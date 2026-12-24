@@ -49,6 +49,7 @@ function TaskNode({ task }: { task: WorkflowTask }) {
             <span className="agent-room-badge">{task.status}</span>
             {task.rounds > 0 && <span className="agent-room-badge" title="Coder rounds on this task">{task.rounds} round{task.rounds === 1 ? "" : "s"}{looping ? " · looping?" : ""}</span>}
             {task.reviews > 0 && <span className="agent-room-badge" title="Reviewer replies">{task.reviews} review{task.reviews === 1 ? "" : "s"}</span>}
+            {task.look?.agent && <span className={`agent-room-badge${task.look.ok ? "" : " is-problem"}`} title={task.look.notes || undefined}>second look {task.look.ok ? "✓" : "✗"} {AGENT_NAMES[task.look.agent]}</span>}
             {task.check && <span className={`agent-room-badge${task.check.ok ? "" : " is-problem"}`}>{task.check.ok ? "checks ✓" : "checks ✗"}</span>}
             {task.lint && <span className={`agent-room-badge${task.lint.ok ? "" : " is-problem"}`} title={task.lint.summary}>{task.lint.ok ? "lint ✓" : "lint ✗"}</span>}
             {task.coverage?.percent != null && (

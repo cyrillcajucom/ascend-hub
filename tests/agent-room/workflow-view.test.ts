@@ -135,3 +135,28 @@ test("coverage change is measured against the latest earlier task that reported 
   assert.equal(coverageDelta(tasks, tasks[3]), 2.4);
   assert.equal(coverageDelta(tasks, tasks[4]), -1.4);
 });
+
+test("a team's messages belong to the part they name, and two parts of one AI are at work at once", () => {
+  const team = {
+    ...session, team: { size: 3 },
+    plan: { tasks: [
+      { id: 1, title: "UI", assignee: "claude", description: "", status: "running", attempts: 0, commit: null, notes: "" },
+      { id: 2, title: "3D", assignee: "claude", description: "", status: "built", attempts: 0, commit: null, notes: "", look: { agent: "codex", ok: true, notes: "" } },
+    ] },
+    working: [{ task: 1, agent: "claude", activity: "editing", since: t(82) }, { task: 2, agent: "codex", activity: "second look", since: t(90) }],
+    transcript: [
+      msg(1, 50, "room", "Task 1: UI → Claude", { kind: "assign", by: "codex", to: ["claude"], task: 1 }),
+      msg(2, 51, "room", "Task 2: 3D → Claude", { kind: "assign", by: "codex", to: ["claude"], task: 2 }),
+      msg(3, 70, "claude", "3D is ready", { task: 2 }),
+      msg(4, 80, "claude", "UI first try", { task: 1 }),
+      msg(5, 81, "room", "Owner's note: keep it small"),
+    ],
+  } as unknown as SessionView;
+  const view = workflowView(team, Date.parse(t(100)));
+  assert.deepEqual(view.tasks.map(x => x.messages.map(m => m.seq)), [[1, 4], [2, 3]]);
+  assert.deepEqual(view.tasks.map(x => x.ms), [50_000, 49_000]);
+  assert.deepEqual(view.tasks.map(x => x.look?.agent), [undefined, "codex"]);
+  const spans = (agent: string) => view.lanes.rows.find(r => r.agent === agent)!.spans.map(s => [s.start - Date.parse(t(0)), s.end - Date.parse(t(0))]);
+  assert.deepEqual(spans("claude"), [[51_000, 70_000], [50_000, 80_000], [82_000, 100_000]]);
+  assert.deepEqual(spans("codex"), [[90_000, 100_000]]);
+});

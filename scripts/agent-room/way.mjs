@@ -21,7 +21,7 @@ export function wayByRule(text) {
 
 const choicePrompt = text => `Decide how a coding request should be worked on. Do not do the work, do not read files.
 one: one AI does it. The default. Also when the steps depend on each other or touch the same files.
-debate: a question or a choice that is costly to undo, with real options to weigh. Nothing is built.
+debate: a question or a choice that is costly to undo, with real options to weigh. Nothing is built. Never when the request says DECIDED IN A DEBATE.
 team: the work splits into 2 or more parts that can be built at the same time in different files, each worth a coder of its own. For example a web shop with pages, an order API and an admin page.
 When unsure, pick one.
 REQUEST: ${text}

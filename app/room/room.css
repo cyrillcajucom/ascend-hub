@@ -638,3 +638,27 @@
 .scorecard-role, .scorecard-note, .scorecard-hint { margin: 0; opacity: 0.85; }
 .scorecard-weekly, .scorecard-endings ul { margin: 0; padding-left: 16px; }
 .scorecard-hint { display: block; font-size: 11px; }
+
+/* A team: its board above the chat, answers under their question, the choice of way and the plan's files */
+.room-app .room-team { background: var(--paper); color: var(--ink); border: 2px solid #000; border-radius: 5px; box-shadow: 4px 4px 0 0 #000; padding: 12px 14px; }
+.room-app .room-team h2 { font-size: 15px; margin: 0 0 8px; }
+.room-app .room-team h2 small { color: var(--on-paper-muted); font-weight: 600; margin-left: 6px; }
+.room-team ol { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; }
+.room-app .room-team li { display: flex; flex-direction: column; gap: 3px; min-width: 0; background: var(--paper-light); border: 2px solid #000; border-left-width: 6px; border-radius: 5px; padding: 6px 10px; font-size: 13px; }
+.room-app .room-team li.is-you { background: var(--highlight); }
+.room-app .room-team li.is-wait, .room-app .room-team li.is-done { background: transparent; }
+.room-team-part { overflow-wrap: anywhere; }
+.room-team-state { font-weight: 700; }
+.room-app .room-team small { color: var(--on-paper-muted); }
+.room-team-last { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.room-app .room-msg-answer { border-left: 4px solid #000; padding-left: 10px; margin-top: 4px; }
+.room-app .agent-room-how { border: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.room-app .agent-room-how legend { font-size: 13px; font-weight: 700; padding: 0; margin-bottom: 6px; }
+.room-app .agent-room-section-body .agent-room-how label { flex-direction: row; align-items: center; gap: 6px; }
+.room-app .agent-room-how small { flex-basis: 100%; color: var(--on-paper-muted); }
+.room-app .room-plan-preview { flex-basis: 100%; margin: 0; padding-left: 18px; font-size: 13px; font-weight: 600; }
+.room-app .agent-room-plan-edit li + li { border-top: 2px dashed #000; padding-top: 10px; }
+.room-app .room-plan-owns { flex-basis: 100%; display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 600; }
+.room-app .room-plan-owns textarea { min-height: 0; font: 12px/1.5 ui-monospace, Consolas, monospace; }
+.room-app .agent-room-gate { overflow-wrap: anywhere; }
+@media (max-width: 640px) { .room-app .agent-room-tabs { flex-wrap: wrap; } }

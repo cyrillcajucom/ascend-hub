@@ -385,7 +385,8 @@ export class RoomSession {
 
   // Every message gets a seq (for "what is new"); routing fields tell the deck where to draw it.
   // task: the number of the plan task the message is about.
-  say(from, text, { to, kind, by, sub, usage, task } = {}) {
+  // task: the part it is about; ask: the question it asks or answers.
+  say(from, text, { to, kind, by, sub, usage, task, ask } = {}) {
     const last = this.transcript.at(-1)?.seq ?? this.transcript.length;
     const message = { at: new Date().toISOString(), seq: last + 1, from, text };
     if (to !== undefined) message.to = to;
@@ -394,6 +395,7 @@ export class RoomSession {
     if (sub) message.sub = sub;
     if (usage) message.usage = usage;
     if (task) message.task = task;
+    if (ask) message.ask = ask;
     this.transcript.push(message);
     appendJsonLine(join(this.dir, 'transcript.jsonl'), message);
   }
@@ -597,7 +599,7 @@ export class RoomSession {
   // instead of pausing. Those of a task are listed in state.working while they run.
   // task: the plan task this turn works on, so the skills the agent opens are recorded on it, and the conversation it can go on with.
   // resume: { id, prompt } goes on with an earlier conversation; when that fails, the retry is a new one with the whole prompt.
-  async turn(agent, mode, prompt, activity, to = [], { cwd = this.state.projectDir, side = false, task = null, resume = null } = {}) {
+  async turn(agent, mode, prompt, activity, to = [], { cwd = this.state.projectDir, side = false, task = null, resume = null, ask } = {}) {
     for (let attempt = 1; attempt <= 2; attempt++) {
       if (this.state.stage === 'stopped') return null;
       const hit = sessionLimitHit(this.state);
@@ -650,12 +652,12 @@ export class RoomSession {
       this.countTurn(agent, result.durationMs, record.usage);
       if (result.ok) {
         if (this.state.rateRetries) this.state.rateRetries = 0;
-        this.say(agent, result.text, { to: typeof to === 'function' ? to(result.text) : to, usage: record.usage, task: task?.id });
+        this.say(agent, result.text, { to: typeof to === 'function' ? to(result.text) : to, usage: record.usage, task: task?.id, ask });
         return result.text;
       }
       const why = result.timedOut ? 'timed out' : result.error ?? (result.code === 0 ? 'returned no text' : `exited with code ${result.code}`);
       const detail = result.stderr ? ` ${result.stderr.slice(-300)}` : '';
-      this.say('room', `${AGENT_NAMES[agent]} turn failed (${why}).${detail}${attempt === 1 ? ' Retrying once.' : ''}`);
+      this.say('room', `${AGENT_NAMES[agent]} turn failed (${why}).${detail}${attempt === 1 ? ' Retrying once.' : ''}`, { task: task?.id });
     }
     if (side) return null;
     this.pauseWith(`${AGENT_NAMES[agent]} failed twice.`);
@@ -788,7 +790,7 @@ export class RoomSession {
 
   setPlan(tasks, message, options = []) {
     this.state.plan = { tasks: tasks.map(t => ({ ...t, status: 'pending', attempts: 0, reassigned: false, commit: null, notes: '' })), options };
-    if (this.state.team) this.state.plan.preview = previewOf(this.state.plan.tasks, { size: this.teamSize, coders: this.state.roles.coders, past: pastTurns(readSessions(this.dataDir)) });
+    if (this.state.team) this.state.plan.preview = { ...previewOf(this.state.plan.tasks, { size: this.teamSize, coders: this.state.roles.coders, past: pastTurns(readSessions(this.dataDir)) }), room: this.roomLeft };
     // A repo session's branch carries only the owner's code; the room's own notes stay with the session.
     if (this.state.repo) return writeFileSync(join(this.dir, 'PLAN.md'), renderPlan(this.state.plan.tasks), 'utf8');
     writeFileSync(join(this.state.projectDir, 'PLAN.md'), renderPlan(this.state.plan.tasks), 'utf8');
@@ -1417,7 +1419,7 @@ export class RoomSession {
     if (typeof text !== 'string' || !text.trim() || text.length > MAX_ANSWER) throw roomError('ANSWER_INVALID', `Write an answer of up to ${MAX_ANSWER} characters.`);
     take(question, text.trim(), 'owner');
     state.plan.tasks[question.task - 1].status = 'pending';
-    this.say('room', `Owner answered task ${question.task}: ${question.answer}`, { task: question.task });
+    this.say('room', `Owner answered task ${question.task}: ${question.answer}`, { task: question.task, ask: n });
     if (state.pause?.kind === 'question' || state.pause?.kind === 'rate-limit') {
       clearTimeout(this.retryTimer);
       state.pause = null;

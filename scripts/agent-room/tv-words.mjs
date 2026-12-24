@@ -12,7 +12,12 @@ const PHASES = new Set(['opening', 'critique', 'verdict']);
 const GATE_LINES = {
   'gate-roles': 'approve the roles', 'gate-plan': 'approve the plan', 'gate-race': 'pick a race winner', 'gate-result': 'review the result',
 };
-const PLAN_STATUS = { done: 'done', running: 'running', review: 'running', pending: 'pending', skipped: 'failed' };
+const PLAN_STATUS = { done: 'done', running: 'running', review: 'running', built: 'running', waiting: 'pending', pending: 'pending', skipped: 'failed' };
+
+// What an AI is doing: the session's one turn, or in a team the first of its turns on the parts.
+export function turnOf(session, id) {
+  return session?.active?.agent === id ? session.active : session?.working?.find(w => w.agent === id) ?? null;
+}
 
 function upNextOf(queue) {
   if (queue?.items.length) return queue.items[0].title;
@@ -30,7 +35,7 @@ export function reviewerAtWork(session) {
 export function roomScene(session, queue) {
   const base = {
     kind: 'idle', gate: null, roles: { orchestrator: null, coders: [], reviewer: null }, plan: [], task: null, check: null,
-    phase: null, speaker: null, judge: null, queued: queue?.items.length ?? 0, upNext: upNextOf(queue), working: [], reviewing: null,
+    phase: null, speaker: null, judge: null, queued: queue?.items.length ?? 0, upNext: upNextOf(queue), working: [], looking: [], reviewing: null,
   };
   if (!session || TERMINAL.has(session.stage)) return base;
   const debate = session.mode === 'debate';
@@ -39,22 +44,25 @@ export function roomScene(session, queue) {
   const pause = session.pause;
   // A rate-limit pause with a retry time resumes by itself, so it does not ask for the owner.
   const selfRetry = pause?.kind === 'rate-limit' && Boolean(pause.retryAt);
-  const gate = pause && !selfRetry ? { line: 'paused · retry or stop' } : GATE_LINES[session.stage] && !debate ? { line: GATE_LINES[session.stage] } : null;
+  const asked = session.stage === 'build' && session.questions?.some(q => q.waiting) && (!pause || pause.kind === 'question' || pause.kind === 'rate-limit');
+  const gate = asked ? { line: 'answer a question' } : pause && !selfRetry ? { line: 'paused · retry or stop' } : GATE_LINES[session.stage] && !debate ? { line: GATE_LINES[session.stage] } : null;
   const tasks = session.plan?.tasks ?? [];
   const current = tasks.find(t => t.status === 'running' || t.status === 'review') ?? null;
   const check = session.checking ? 'running' : current?.check ? (current.check.ok ? 'pass' : 'fail') : null;
   const reviewing = reviewerAtWork(session);
   const racing = session.active?.activity?.startsWith('racing') ?? false;
-  const working = [...new Set([...tasks.filter(t => t.status === 'running').map(t => t.assignee), ...(racing ? roles.coders : [])])];
+  const seated = activity => [...new Set((session.working ?? []).filter(w => w.activity === activity).map(w => w.agent))];
+  const working = session.team ? seated('editing') : [...new Set([...tasks.filter(t => t.status === 'running').map(t => t.assignee), ...(racing ? roles.coders : [])])];
   let strip = null;
-  if (current) {
+  if (session.team) strip = tasks.length ? `${tasks.filter(t => t.status === 'done').length} of ${tasks.length} parts done` : null;
+  else if (current) {
     const index = tasks.indexOf(current) + 1;
     const coder = `${AGENT_NAMES[current.assignee]} ${current.status === 'review' ? 'done' : 'coding'}`;
     const reviewer = roles.reviewer ? ` · ${AGENT_NAMES[roles.reviewer]} ${reviewing === roles.reviewer ? 'reviewing' : 'assigned'}` : '';
     strip = `Task ${index}/${tasks.length} · ${coder}${reviewer}`;
   }
   return {
-    ...base, kind, gate, roles, check, task: strip, working, reviewing,
+    ...base, kind, gate, roles, check, task: strip, working, looking: seated('second look'), reviewing,
     plan: tasks.map(t => ({ title: t.title, status: PLAN_STATUS[t.status], assignee: t.assignee })),
     phase: debate && PHASES.has(session.stage) ? session.stage : null,
     speaker: kind === 'debate' ? session.active?.agent ?? null : null,
@@ -69,6 +77,7 @@ export function graphicFor(id, state, scene) {
   if (scene.kind !== 'coding') return null;
   if (scene.reviewing === id) return 'review';
   if (scene.working.includes(id)) return 'code';
+  if (scene.looking.includes(id)) return 'review';
   return scene.roles.orchestrator === id ? 'plan' : null;
 }
 
@@ -84,7 +93,7 @@ function age(since, nowMs) {
 }
 
 function taskLine(scene, pick) {
-  const index = scene.plan.findIndex(t => t.status === 'running' && pick(t));
+  const index = scene.plan.findIndex(pick);
   return index < 0 ? null : `task ${index + 1}/${scene.plan.length} · ${scene.plan[index].title}`;
 }
 
@@ -103,8 +112,9 @@ export function tvStatus(agent, scene, graphic, nowMs) {
   if (agent.state === 'idle') {
     return { channel, bug: 'IDLE', mood: 'idle', headline: `${name} · IDLE`, sub: agent.roles.join(' · ') || 'ready', banner: GREY };
   }
-  const what = graphic === 'code' ? taskLine(scene, t => t.assignee === agent.id)
-    : graphic === 'review' ? taskLine(scene, t => t.assignee !== agent.id)
+  const what = agent.task ? taskLine(scene, (_, i) => i === agent.task.id - 1)
+    : graphic === 'code' ? taskLine(scene, t => t.status === 'running' && t.assignee === agent.id)
+    : graphic === 'review' ? taskLine(scene, t => t.status === 'running' && t.assignee !== agent.id)
       : graphic === 'wave' ? scene.phase : null;
   const sub = [what ?? agent.activity ?? 'working', age(agent.since, nowMs)].filter(Boolean).join(' · ');
   return { channel, bug: 'LIVE', mood: graphic === 'review' ? 'reviewing' : 'working', headline: `${name} · ${graphic ? VERBS[graphic] : 'WORKING'}`, sub, banner: agent.color };

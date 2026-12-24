@@ -113,3 +113,9 @@ test('the tray understands the same words', () => {
   assert.deepEqual(defaultTask('Work as a team: build a map site'), { template: 'feature', project: 'build-a-map', task: 'build a map site', way: 'team' });
   assert.deepEqual(defaultTask('SQLite or Supabase? Debate this', ['D:\\code']), { mode: 'debate', question: 'SQLite or Supabase?', folder: 'D:\\code' });
 });
+
+test('a task that a debate already decided is not to be debated again', async () => {
+  let asked = '';
+  await decideWay('SQLite or a server?\n\nDECIDED IN A DEBATE:\nSQLite.', async prompt => { asked = prompt; return null; });
+  assert.match(asked, /Never when the request says DECIDED IN A DEBATE\./);
+});

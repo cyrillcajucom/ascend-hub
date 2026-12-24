@@ -9,6 +9,8 @@ export type TvStatus = { channel: string; bug: "LIVE" | "WAIT" | "IDLE" | "OFF";
 export type TvAgent = {
   id: AgentId; name: string; color: string; state: "offline" | "checking" | "idle" | "busy";
   activity: string | null; since: string | null; roles: string[];
+  // The plan task it works on, when that is known.
+  task?: { id: number } | null;
 };
 type Graphic = "code" | "review" | "plan" | "wave" | null;
 

@@ -94,7 +94,7 @@ async function exportSession(session: SessionView): Promise<string | null> {
 }
 
 export function SessionCard({ session }: { session: SessionView }) {
-  const kind = session.mode === "debate" ? "Debate" : TEMPLATE_LABELS[session.template ?? "feature"];
+  const kind = session.mode === "debate" ? "Debate" : `${TEMPLATE_LABELS[session.template ?? "feature"]}${session.team ? " · team" : ""}`;
   const [error, setError] = useState<string | null>(null);
   return (
     <SideSection title="Session" value={historyState(session.stage)} open>

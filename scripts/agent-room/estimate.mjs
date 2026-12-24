@@ -35,7 +35,7 @@ function stepsOf(tasks, size, coders) {
 
 export function previewOf(tasks, { size, coders, past }) {
   const steps = stepsOf(tasks, size, coders);
-  const view = { steps, turns: tasks.length * 2 + 1, minutes: null, tokens: null };
+  const view = { steps, turns: tasks.length * 2 + 1, minutes: null, tokens: null, builds: past.sessions };
   if (past.sessions < ENOUGH) return view;
   // At best every step takes as long as one part: its build and its second look. Questions and second tries come on top.
   const least = Math.max(1, Math.round((steps.length * 2 + 1) * past.msPerTurn / 60_000));

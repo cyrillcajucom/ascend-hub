@@ -8,6 +8,7 @@ export type WorkflowTask = {
   // Change in coverage points since the previous task that measured it; null for the first one.
   coverageDelta: number | null;
   rounds: number; reviews: number; ms: number | null; messages: Message[]; role?: string; skillsRead?: PlanTask["skillsRead"];
+  look?: PlanTask["look"];
   roundGroups: Message[][]; needsAttention: boolean; tokens: number;
 };
 export type RunSummary = {
@@ -34,7 +35,7 @@ const isTurn = (m: Message) => m.from !== "room" && m.kind !== "subagent";
 export const LOOPING = 3;
 
 const TASK_OF = /^Task (\d+):/;
-const ACTIVE = new Set(["running", "review"]);
+const ACTIVE = new Set(["running", "review", "built", "waiting"]);
 
 // "Codex: code-review · Claude: react-best-practices", in agent order; null when no reads were seen.
 export function skillsReadLine(read?: PlanTask["skillsRead"]): string | null {
@@ -67,13 +68,15 @@ export function workflowView(session: SessionView, now: number): WorkflowView {
       current = Number(assigned[1]);
       if (!firstAssign.has(current)) firstAssign.set(current, Date.parse(m.at));
     }
-    if (current !== null) byTask.set(current, [...(byTask.get(current) ?? []), m]);
+    // A team's parts run at once, so only the message itself says which one it is about.
+    const about = m.task ?? (session.team ? null : current);
+    if (about !== null) byTask.set(about, [...(byTask.get(about) ?? []), m]);
   }
   const starts = [...firstAssign.entries()].sort((a, b) => a[1] - b[1]);
   const tasks = (session.plan?.tasks ?? []).map(task => {
     const messages = byTask.get(task.id) ?? [];
     const start = firstAssign.get(task.id);
-    const next = starts.find(([, at]) => start !== undefined && at > start)?.[1];
+    const next = session.team ? undefined : starts.find(([, at]) => start !== undefined && at > start)?.[1];
     const end = next ?? (ACTIVE.has(task.status) ? now : messages.length ? Date.parse(messages.at(-1)!.at) : undefined);
     const roundGroups: Message[][] = [];
     for (const m of messages) {
@@ -84,7 +87,7 @@ export function workflowView(session: SessionView, now: number): WorkflowView {
     return {
       id: task.id, title: task.title, assignee: task.assignee, status: task.status, commit: task.commit, notes: task.notes, check: task.check, raced: task.raced,
       lint: task.lint, coverage: task.coverage, coverageDelta: coverageDelta(session.plan!.tasks, task),
-      role: task.role, skillsRead: task.skillsRead,
+      role: task.role, skillsRead: task.skillsRead, look: task.look,
       rounds, roundGroups,
       needsAttention: task.status === "skipped" || rounds >= LOOPING || messages.some(isProblem) || task.check?.ok === false,
       tokens: messages.reduce((sum, m) => sum + (m.usage?.tokens ?? 0), 0),
@@ -115,14 +118,16 @@ export function workflowView(session: SessionView, now: number): WorkflowView {
       rounds: limits.rounds,
     } : null,
   };
-  // The room runs one agent at a time, so a turn spans from the previous message to the agent's reply.
+  // A turn spans from the previous message to the agent's reply; in a team, from the previous one about the same part.
   const rows = AGENT_IDS.map(agent => ({ agent, spans: [] as { start: number; end: number }[] }));
   session.transcript.forEach((m, i) => {
     if (!isTurn(m)) return;
-    const from = i > 0 ? Date.parse(session.transcript[i - 1].at) : start;
+    const before = session.team && m.task ? session.transcript.slice(0, i).findLast(b => b.task === m.task) : session.transcript[i - 1];
+    const from = before ? Date.parse(before.at) : start;
     rows.find(r => r.agent === m.from)!.spans.push({ start: from, end: Date.parse(m.at) });
   });
   if (session.active && !ended) rows.find(r => r.agent === session.active!.agent)!.spans.push({ start: Date.parse(session.active.since), end: now });
+  if (!ended) for (const w of session.working ?? []) rows.find(r => r.agent === w.agent)!.spans.push({ start: Date.parse(w.since), end: now });
   return { stages, tasks, summary, lanes: { start, end, rows } };
 }
 

@@ -1,6 +1,6 @@
 import { AGENT_IDS, AGENT_NAMES, TERMINAL_STAGES, rolesOf, type AgentId, type Message, type RoomStatus, type SessionView } from "../room-types";
 import type { QueueView } from "../queue-panel";
-import { roomScene, type RoomScene } from "./room-scene";
+import { roomScene, turnOf, type RoomScene } from "./room-scene";
 import * as words from "../../../scripts/agent-room/tv-words.mjs";
 
 export const AGENT_COLORS: Record<AgentId, string> = words.AGENT_COLORS;
@@ -28,7 +28,7 @@ export type DeckPulse = { seq: number; from: AgentId; to: AgentId[] | "owner"; k
 function statusText(session: SessionView | null): string {
   if (!session) return "Idle";
   if (session.pause) return "Paused";
-  if (GATE_STAGES.includes(session.stage)) return "Waiting for you";
+  if (GATE_STAGES.includes(session.stage) || session.attention?.kind === "question") return "Waiting for you";
   if (TERMINAL_STAGES.includes(session.stage)) return session.stage === "done" ? "Done" : session.stage === "rejected" ? "Rejected" : "Stopped";
   return session.mode === "debate" ? "Debate in progress" : "Build in progress";
 }
@@ -39,11 +39,12 @@ export function deckView(session: SessionView | null, status: RoomStatus | null,
   const current = mode === "build" ? tasks.find(t => t.status === "running" || t.status === "review") ?? null : null;
   const agents = AGENT_IDS.map((id): DeckAgent => {
     const availability = status?.agents[id]?.state;
-    const active = session?.active?.agent === id ? session.active : null;
+    const active = turnOf(session, id);
     const state = availability === "offline" ? "offline" : availability !== "ready" ? "checking" : active ? "busy" : "idle";
     const roles = mode === "debate" ? (session?.judge === id ? ["judge"] : []) : rolesOf(id, session?.roles ?? null);
     const latest = [...(session?.transcript ?? [])].reverse().find(m => m.from === id) ?? null;
-    const task = current && current.assignee === id ? { id: current.id, title: current.title, status: current.status } : null;
+    const own = session?.team ? tasks.find(t => t.id === active?.task) : current?.assignee === id ? current : null;
+    const task = own ? { id: own.id, title: own.title, status: own.status } : null;
     return {
       id, name: AGENT_NAMES[id], color: AGENT_COLORS[id], roles, state,
       activity: active?.activity ?? null, since: active?.since ?? null,
@@ -104,7 +105,7 @@ export function plateText(agent: DeckAgent): string {
 
 export function messageLine(m: Message): { from: string; to: string; text: string } {
   const sender = m.from === "room" ? (m.by ? AGENT_NAMES[m.by] : "Room") : AGENT_NAMES[m.from];
-  const receivers = m.to === undefined ? "" : m.to.length ? m.to.map(id => AGENT_NAMES[id]).join(", ") : "you";
+  const receivers = m.to === undefined ? "" : m.to.length ? m.to.filter(id => id !== (m.by ?? m.from)).map(id => AGENT_NAMES[id]).join(", ") : "you";
   return { from: sender, to: receivers, text: (m.text.split("\n")[0] ?? "").slice(0, 140) };
 }
 
@@ -156,6 +157,8 @@ export type DebateRound = "opening" | "critique" | "verdict";
 export type DebateRounds = {
   opening: Partial<Record<AgentId, Message>>; critique: Partial<Record<AgentId, Message>>;
   verdict: string | null; live: DebateRound | "done"; speaking: AgentId | null; judge: AgentId;
+  // Who takes part, and what all of them picked at once: then there was no critique round.
+  agents: AgentId[]; agreed: string | null;
 };
 
 export function debateRounds(session: SessionView): DebateRounds {
@@ -167,7 +170,8 @@ export function debateRounds(session: SessionView): DebateRounds {
     else if (!critique[m.from]) critique[m.from] = m;
   }
   const live = session.stage === "opening" || session.stage === "critique" || session.stage === "verdict" ? session.stage : "done";
-  return { opening, critique, verdict: session.answer ?? null, live, speaking: session.active?.agent ?? null, judge: session.judge ?? "codex" };
+  return { opening, critique, verdict: session.answer ?? null, live, speaking: session.active?.agent ?? null, judge: session.judge ?? "codex",
+    agents: session.agents ?? AGENT_IDS, agreed: session.agreed ?? null };
 }
 
 // How an agent's mascot looks: stuck when its CLI is offline or the session it works in is paused, done when that

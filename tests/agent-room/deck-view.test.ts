@@ -34,6 +34,18 @@ test("deckView: states, roles, sub-agents, latest message, task and delegation",
   assert.equal(claude.color, "#d97757");
 });
 
+test("deckView: in a team every AI that works has its lamp on, with its own part", () => {
+  const tasks = [1, 2].map(id => ({ id, title: `Part ${id}`, assignee: id === 1 ? "claude" : "codex", description: "d", status: "running", attempts: 0, commit: null, notes: "" }));
+  const team = session({ active: null, team: { size: 2 }, plan: { tasks } as SessionView["plan"], working: [
+    { task: 1, agent: "claude", activity: "editing", since: "2026-10-13T00:00:00Z" }, { task: 2, agent: "codex", activity: "editing", since: "2026-10-13T00:00:05Z" },
+  ] });
+  const [codex, claude, agy] = deckView(team, ready).agents;
+  assert.deepEqual([codex.state, claude.state, agy.state], ["busy", "busy", "offline"]);
+  assert.deepEqual([codex.task?.id, claude.task?.id], [2, 1]);
+  assert.equal(codex.since, "2026-10-13T00:00:05Z");
+  assert.equal(deckView(session({ ...team, attention: { kind: "question", n: 1, task: 1, summary: "x", options: [], decisions: ["answer"] } }), ready).status, "Waiting for you");
+});
+
 test("deckView: status text for gates, pause, debate, done and no session", () => {
   assert.equal(deckView(session({ stage: "gate-plan", active: null }), ready).status, "Waiting for you");
   assert.equal(deckView(session({ pause: { reason: "x", at: "a" } }), ready).status, "Paused");
@@ -67,6 +79,11 @@ test("messageLine: sender, receivers and a one-line text", () => {
   assert.equal(messageLine(m(5, "codex", "y".repeat(300))).text.length, 140);
 });
 
+test("messageLine: an AI that reports to itself is not named twice", () => {
+  assert.equal(messageLine(m(1, "codex", "Built it.", { to: ["codex"] })).to, "");
+  assert.equal(messageLine(m(2, "codex", "Built it.", { to: ["codex", "agy"] })).to, "Antigravity");
+});
+
 test("freshPulses: nothing on first load, only new agent messages after, newest 8 at most", () => {
   const msgs = [m(1, "codex", "a", { to: ["claude", "agy"] }), m(2, "room", "Paused: x"), m(3, "room", "Task", { kind: "assign", by: "codex", to: ["claude"] }),
     m(4, "claude", "b", { to: [] }), m(5, "room", "sub", { kind: "subagent", by: "claude", sub: "t1", to: [] })];
@@ -98,6 +115,12 @@ test("debateRounds: openings, critiques, verdict and who is speaking", () => {
   const done = debateRounds({ ...debate, stage: "done", active: null, answer: "## Where they agree\nall" });
   assert.equal(done.live, "done");
   assert.equal(done.verdict, "## Where they agree\nall");
+});
+
+test("debateRounds: only the AIs that took part, and an early agreement has no critique round", () => {
+  const two = session({ mode: "debate", stage: "done", roles: null, plan: null, judge: "agy", active: null, agents: ["codex", "agy"], agreed: "SQLite" });
+  assert.deepEqual([debateRounds(two).agents, debateRounds(two).agreed], [["codex", "agy"], "SQLite"]);
+  assert.deepEqual([debateRounds(session()).agents, debateRounds(session()).agreed], [["codex", "claude", "agy"], null]);
 });
 
 test("miniSlots: finished minis that already faded are not rebuilt; unknown ids are ignored", () => {

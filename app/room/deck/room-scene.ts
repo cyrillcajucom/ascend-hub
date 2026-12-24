@@ -22,11 +22,14 @@ export type RoomScene = {
   // Coders whose task is running (every racing coder in a race), and whoever is in a review turn right now.
   working: AgentId[];
   reviewing: AgentId | null;
+  // In a team: the AIs that take a second look at somebody else's part.
+  looking: AgentId[];
 };
 export type Spot = { desk: [number, number, number]; deskYaw: number };
 
 // The arrangement itself lives in scripts/agent-room/tv-words.mjs, which the agent room reads too.
 export const roomScene: (session: SessionView | null, queue: QueueView | null) => RoomScene = words.roomScene as never;
+export const turnOf: (session: SessionView | null, id: AgentId) => (NonNullable<SessionView["active"]> & { task?: number }) | null = words.turnOf as never;
 const reviewerAtWork: (session: SessionView) => AgentId | null = words.reviewerAtWork as never;
 
 // Where each desk stands. Idle desks stand forward of the bookcases (back wall, x -3.6 and 2.6); the workshop's

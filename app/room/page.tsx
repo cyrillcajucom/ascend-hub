@@ -14,6 +14,8 @@ import { deckView, freshPulses, latestSeq, type DeckPulse, type DeckView } from 
 import { Inspector, LimitsCard, RoomSidebar, SessionCard, TopBar, TranscriptDrawer, type HistoryItem } from "./room-frame";
 import { BriefComposer, BriefSettings, GateBar, offlineReason, RoomOffline, SideSection, TaskBoard, Transcript, useBrief, VerdictPanel, WorktreeCleanup } from "./room-parts";
 import { RoleSets } from "./role-sets";
+import { TeamBoard } from "./team-board";
+import { buildDraft } from "./team-view";
 import { ScorecardSection } from "./scorecard-panel";
 import { roomSound, soundPref } from "./room-sound";
 import { themePref } from "./theme";
@@ -145,12 +147,12 @@ export default function RoomPage() {
   const brief = useBrief(status?.agents, status?.folders, status?.repos, status?.buildsRoot, status?.connectors);
   const liveIdRef = useRef<string | null>(null);
   useEffect(() => { liveIdRef.current = live?.id ?? null; }, [live?.id]);
-  const { setTask, setQuestion, setAttachments } = brief;
+  const { setTask, setAttachments } = brief;
   const act = useCallback(async (path: string, body?: unknown) => {
     const message = await send(path, body);
     setFailure(message ? { text: message, liveId: liveIdRef.current } : null);
-    if (!message && ["/api/room/sessions", "/api/room/queue", "/api/room/schedules"].includes(path)) { setTask(""); setQuestion(""); setAttachments([]); }
-  }, [send, setTask, setQuestion, setAttachments]);
+    if (!message && ["/api/room/sessions", "/api/room/queue", "/api/room/schedules"].includes(path)) { setTask(""); setAttachments([]); }
+  }, [send, setTask, setAttachments]);
   const closeDrawer = useCallback(() => setDrawer(false), []);
   const liveRunning = Boolean(live && !TERMINAL_STAGES.includes(live.stage));
   const [query, setQuery] = useState("");
@@ -170,6 +172,8 @@ export default function RoomPage() {
   const debate = session?.mode === "debate";
   const focus = view.agents.find(a => a.id === (selected ?? session?.active?.agent)) ?? null;
   const showBoard = Boolean(session?.plan && BOARD_STAGES.includes(session.stage));
+  // A team's board says all of it for every part at once, so the one-task cards stay away.
+  const team = showBoard && session?.team ? session : null;
   const messages = session?.transcript ?? [];
   // "debate" is the default tab; a build session has no debate view, so it falls back to the deck.
   // Changes exists only while the live build runs; it falls back to the deck when the run ends.
@@ -184,7 +188,7 @@ export default function RoomPage() {
       <section className="room-center" aria-label="Room">
         <TopBar session={session} view={view} running={running} act={act} />
         {/* Phones: the Now card and any approval come before the room (the right column stacks below it). */}
-        {session && view.room.kind === "coding" && <div className="room-now-narrow"><NowCard session={session} room={view.room} /></div>}
+        {session && !team && view.room.kind === "coding" && <div className="room-now-narrow"><NowCard session={session} room={view.room} /></div>}
         {offline ? <RoomOffline reason={offline} /> : (
           <div className="room-center-body">
             {session && (
@@ -202,25 +206,27 @@ export default function RoomPage() {
                 <Button type="button" variant="neutral" size="sm" className="ml-auto" onClick={() => setDrawer(true)}>Full transcript</Button>
               </div>
             )}
-            {shown === "debate" && session ? <DebateView session={session} />
+            {shown === "debate" && session ? <DebateView session={session} onBuild={session.answer && !session.pr ? () => { brief.fill(buildDraft(session), session.projectDir); newSession(); } : undefined} />
               : shown === "workflow" && session ? <WorkflowPanel session={session} />
               : shown === "checks" && session ? <ChecksPanel session={session} />
               : shown === "changes" && session ? <LiveDiffPanel sessionId={session.id} />
               : shown === "files" && session && !debate ? <FilesPanel sessionId={session.id} stage={session.stage} />
                 : <DeckCanvas view={view} pulses={isLive ? pulses : []} selected={selected} onSelect={setSelected}
                     onTask={() => document.querySelector<HTMLTextAreaElement>(".room-center-foot textarea")?.focus()} />}
+            {team && <TeamBoard session={team} />}
+            {team && isLive && <GateBar session={team} act={act} />}
             {session && <Transcript messages={messages.slice(-80)} />}
-            {session && isLive && <GateBar session={session} act={act} />}
+            {session && isLive && !team && <GateBar session={session} act={act} />}
             {failure && failure.liveId === (live?.id ?? null) && <p role="alert" className="agent-room-error">{failure.text}</p>}
           </div>
         )}
         {!offline && composing && <div className="room-center-foot"><BriefComposer brief={brief} act={act} busy={liveRunning} /></div>}
       </section>
       <aside className="room-right" aria-label="Details">
-        {session && view.room.kind === "coding" && <div className="room-now-wide"><NowCard session={session} room={view.room} /></div>}
+        {session && !team && view.room.kind === "coding" && <div className="room-now-wide"><NowCard session={session} room={view.room} /></div>}
         {composing && <BriefSettings brief={brief} quotaWarning={status?.quotaWarning} />}
         {session && <SessionCard session={session} />}
-        {showBoard && session?.plan && <TaskBoard tasks={session.plan.tasks} />}
+        {showBoard && !team && session?.plan && <TaskBoard tasks={session.plan.tasks} />}
         {session && <VerdictPanel session={session} act={isLive ? act : undefined} />}
         <Inspector agent={focus} view={view} session={session} pinned={selected !== null} onSelect={id => setSelected(current => (current === id ? null : id))} />
         {!offline && <QueuePanel act={act} view={queue} reload={reloadQueue} />}

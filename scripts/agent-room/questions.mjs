@@ -32,9 +32,11 @@ export function raise(session, task, ask) {
   else if ((task.asked ?? 0) >= MAX_ASKS) task.told = `You already asked ${MAX_ASKS} questions in this round. Decide yourself and write your assumption in the summary.`;
   else {
     task.asked = (task.asked ?? 0) + 1;
-    state.questions = [...(state.questions ?? []), { n: (state.questions ?? []).length + 1, task: task.id, to: ask.to, question: ask.question, answer: null, by: null, at: new Date().toISOString() }];
-    const whom = ask.to === 'owner' ? 'the owner' : `part ${ask.to}, ${state.plan.tasks[ask.to - 1].title}`;
-    session.say('room', `${AGENT_NAMES[task.assignee]} (task ${task.id}) asks ${whom}: ${ask.question}`, { task: task.id });
+    const n = (state.questions ?? []).length + 1;
+    state.questions = [...(state.questions ?? []), { n, task: task.id, to: ask.to, question: ask.question, answer: null, by: null, at: new Date().toISOString() }];
+    const target = ask.to === 'owner' ? null : state.plan.tasks[ask.to - 1];
+    const whom = target ? `part ${ask.to}, ${target.title}` : 'the owner';
+    session.say('room', `${AGENT_NAMES[task.assignee]} (task ${task.id}) asks ${whom}: ${ask.question}`, { kind: 'ask', by: task.assignee, to: target ? [target.assignee] : [], task: task.id, ask: n });
   }
 }
 
@@ -53,7 +55,7 @@ export async function settleQuestion(session, task, question) {
     if (state.stage !== 'build' || session.dropping) return false;
     if (known) {
       take(question, known, 'executive');
-      session.say('room', `The Executive answered task ${task.id} from your notes: ${known}`, { task: task.id });
+      session.say('room', `The Executive answered task ${task.id} from your notes: ${known}`, { task: task.id, ask: question.n });
       return true;
     }
     question.waiting = true;
@@ -85,7 +87,7 @@ async function askPart(session, task, question) {
   for (const agent of [target.assignee, ...others].filter(a => !session.resting(a))) {
     const copy = target.copy && existsSync(target.copy.dir) ? target.copy.dir : null;
     const work = session.turn(agent, 'read', session.prompt('answer', agent, { task, target, question: question.question }), `answering task ${task.id}`, [task.assignee],
-      { cwd: copy ?? state.projectDir, side: true, task });
+      { cwd: copy ?? state.projectDir, side: true, task, ask: question.n });
     const text = await (copy ? session.visit(target.id, work) : work);
     delete task.blocked;
     if (text?.trim()) {
@@ -96,5 +98,6 @@ async function askPart(session, task, question) {
     if (!session.canRun()) return false;
   }
   take(question, 'Nobody could answer this now. Decide yourself and write your assumption in the summary.', null);
+  session.say('room', `Nobody could answer task ${task.id} now, so it decides itself.`, { task: task.id, ask: question.n });
   return true;
 }

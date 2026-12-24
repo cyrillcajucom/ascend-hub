@@ -41,6 +41,8 @@ test('a part asks another, gets an answer and goes on with its unfinished work',
   assert.ok(existsSync(join(run.session.state.projectDir, 'ui/half.txt')));
   assert.deepEqual(run.session.state.questions.map(q => [q.n, q.task, q.to, q.by, q.answer]), [[1, 1, 2, 'codex', '800 by 600, in scene/size.js']]);
   assert.equal(run.session.state.plan.tasks[0].rounds, 1, 'asking is not a new round');
+  assert.deepEqual(run.session.transcript.filter(m => m.ask === 1).map(m => [m.from, m.kind, m.by, m.to, m.text]),
+    [['room', 'ask', 'claude', ['codex'], 'Claude (task 1) asks part 2, 3D: How big is the canvas?'], ['codex', undefined, undefined, ['claude'], '800 by 600, in scene/size.js']], 'the page can show the answer under the question');
   const look = run.calls.find(c => c.stage === 'review' && /Part 2/.test(c.prompt));
   assert.match(look.prompt, /800 by 600/, 'the second look knows what was promised');
 });
@@ -113,6 +115,7 @@ test('a question for the owner stops only its own part', { timeout: 60_000 }, as
   assert.equal(session.state.stage, 'gate-result');
   assert.match(ofPart(run, 1)[1].prompt, /Dark or light\?[^]*Dark blue/);
   assert.equal(session.state.questions[0].by, 'owner');
+  assert.deepEqual(session.transcript.filter(m => m.ask === 1).map(m => [m.kind, m.to, m.text]), [['ask', [], 'Claude (task 1) asks the owner: Dark or light?'], [undefined, undefined, 'Owner answered task 1: Dark blue']]);
   assert.equal(session.state.plan.tasks[0].rounds, 1);
 });
 

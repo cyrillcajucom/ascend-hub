@@ -25,6 +25,12 @@ test("a coder at work is live: its task and how long", () => {
   assert.deepEqual([s.channel, s.bug, s.mood, s.headline, s.sub, s.banner], ["CH 01", "LIVE", "working", "CLAUDE · CODING", "task 2/3 · Login form · 4m", "#d97757"]);
 });
 
+test("in a team each TV names the part its AI works on", () => {
+  const tasks = [task(1, { status: "running", title: "UI" }), task(2, { status: "running", title: "3D", assignee: "agy" }), task(3, { status: "built", title: "Data", assignee: "agy" })];
+  const scene = roomScene(session({ active: null, team: { size: 3 }, plan: { tasks }, working: [{ task: 3, agent: "claude", activity: "second look", since: "" }] }), null);
+  assert.equal(tvStatus(agent({ activity: "second look", task: { id: 3 } }), scene, "review", NOW).sub, "task 3/3 · Data · 4m");
+});
+
 test("a reviewer squints at the task under review", () => {
   const scene = roomScene(session({ plan: { tasks: [task(1, { status: "review" })] }, active: { agent: "agy", activity: "reviewing", since: "2026-10-27T10:04:00Z", subagents: [] } }), null);
   const s = tvStatus(agent({ id: "agy", name: "Antigravity", color: "#3d7bff", activity: "reviewing", since: "2026-10-27T10:04:00Z", roles: ["reviewer"] }), scene, "review", NOW);

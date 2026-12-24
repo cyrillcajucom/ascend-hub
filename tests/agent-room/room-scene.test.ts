@@ -156,6 +156,20 @@ test("parallel tasks and races: every coder at work shows the code graphic", () 
   assert.equal(graphicFor("agy", "idle", race), "code", "a racing coder types even though only the first is the active agent");
 });
 
+test("a team: who codes, who looks at another's part, and an open question asks for you", () => {
+  const tasks = [task(1, { status: "running" }), task(2, { status: "built", assignee: "codex" }), task(3, { status: "waiting", assignee: "codex" })];
+  const team = session({ active: null, team: { size: 3 }, roles: { orchestrator: "codex", coders: ["codex", "claude", "agy"], reviewer: null }, plan: { tasks },
+    working: [{ task: 1, agent: "claude", activity: "editing", since: "" }, { task: 2, agent: "agy", activity: "second look", since: "" }] });
+  const scene = roomScene(team, null);
+  assert.deepEqual([graphicFor("claude", "busy", scene), graphicFor("agy", "busy", scene)], ["code", "review"]);
+  assert.deepEqual(scene.plan.map(p => p.status), ["running", "running", "pending"]);
+  assert.equal(scene.gate, null);
+  const asked = { n: 1, task: 3, to: "owner", question: "q", answer: null, by: null, at: "" } as const;
+  assert.deepEqual(roomScene({ ...team, questions: [{ ...asked, waiting: true }] }, null).gate, { line: "answer a question" });
+  assert.deepEqual(roomScene({ ...team, questions: [{ ...asked, waiting: true }], pause: { reason: "r", at: "", kind: "question" } }, null).gate, { line: "answer a question" });
+  assert.equal(roomScene({ ...team, questions: [{ ...asked, answer: "yes" }] }, null).gate, null);
+});
+
 test("a reviewer who also plans or codes reviews only in its review turn", () => {
   const roles = { orchestrator: "codex", coders: ["claude"], reviewer: "codex" } as const;
   const planning = roomScene(session({ roles: { ...roles, coders: ["claude"] }, active: { agent: "codex", activity: "planning", since: "", subagents: [] } }), null);

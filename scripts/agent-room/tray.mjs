@@ -1,8 +1,9 @@
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { projectName } from './project-name.mjs';
 import { readJson } from './store.mjs';
 import { wayByRule } from './way.mjs';
-import { AGENT_COLORS, AGENT_NAMES, graphicFor, roomScene, tvStatus } from './tv-words.mjs';
+import { AGENT_COLORS, AGENT_NAMES, graphicFor, roomScene, turnOf, tvStatus } from './tv-words.mjs';
 
 // What the desktop launcher's tray remote shows: the three TVs in the room's own words, who leads, and today's sessions
 // per agent. Pure apart from sessionsToday, which reads the history folder.
@@ -68,8 +69,7 @@ export function defaultTask(text, folders = []) {
 
 // A feature build of a new project named after the first words of its task.
 export function newBuild(text) {
-  const project = String(text).toLowerCase().split(/\s+/).map(w => w.replace(/[^a-z0-9-]/g, '')).filter(Boolean).slice(0, 3).join('-').slice(0, 40);
-  return { template: 'feature', project: project || 'task', task: text };
+  return { template: 'feature', project: projectName(text), task: text };
 }
 
 // due: the Desk's reminders that are due.
@@ -80,10 +80,10 @@ export function trayView({ agents, session, sessions, probedAt, lastViewerAt, no
   const stale = probedAt > 0 && nowMs - probedAt > PROBE_TTL_MS;
   const tvs = IDS.map(id => {
     const availability = agents[id]?.state;
-    const active = session && !TERMINAL.has(session.stage) && session.active?.agent === id ? session.active : null;
+    const active = session && !TERMINAL.has(session.stage) ? turnOf(session, id) : null;
     const state = availability === 'offline' ? 'offline' : availability !== 'ready' ? 'checking' : active ? 'busy' : 'idle';
     const roles = debate ? (session?.judge === id ? ['judge'] : []) : rolesOf(id, session?.roles ?? null);
-    const agent = { id, name: AGENT_NAMES[id], color: AGENT_COLORS[id], state, activity: active?.activity ?? null, since: active?.since ?? null, roles };
+    const agent = { id, name: AGENT_NAMES[id], color: AGENT_COLORS[id], state, activity: active?.activity ?? null, since: active?.since ?? null, roles, task: active?.task ? { id: active.task } : null };
     const s = tvStatus(agent, scene, graphicFor(id, state, scene), nowMs);
     // Readiness only goes stale for an agent at rest: one at work has answered just now.
     const old = stale && (state === 'idle' || state === 'offline') && s.bug !== 'WAIT';
