@@ -67,6 +67,13 @@ test('a reassign decision is addressed to the new coder; a skip to the owner', a
   }
 });
 
+test('planning gets the long limit for reading turns: an AI may think for minutes before it writes a plan', async () => {
+  const calls = [];
+  const { opts } = setup(call => { calls.push(call); return { text: json(PLAN) }; }, { timeouts: { chat: 1000, build: 2000, debate: 4321 } });
+  await RoomSession.create(opts, { project: 'p', task: 't', roles: { orchestrator: 'agy', coders: ['claude'], reviewer: null } }).kick();
+  assert.deepEqual(calls.map(c => [c.stage, c.timeoutMs]), [['plan', 4321]]);
+});
+
 test('debate: openings to the owner, critiques to the other two, the verdict to everyone', async () => {
   const { dataDir } = tempRoom();
   const folder = join(dataDir, '..', 'repo');

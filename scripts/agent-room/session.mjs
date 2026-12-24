@@ -621,7 +621,7 @@ export class RoomSession {
         addDirs: mode === 'read' ? this.repoList.map(r => r.dir).filter(d => d !== cwd) : [],
       });
       const { timeouts } = this.settings;
-      const timeoutMs = mode === 'edit' ? timeouts.build : this.state.mode === 'debate' ? timeouts.debate : timeouts.chat;
+      const timeoutMs = mode === 'edit' ? timeouts.build : timeouts.debate; // chat is for the Desk
       // shortcut: the command is seen when the CLI reports it, so a fast one may already have run; the turn is still killed.
       let blocked = null;
       const onEvent = event => {
