@@ -1,5 +1,7 @@
 // A project's page as one HTML file, to look at, print or send to somebody. It has no scripts and loads nothing.
 
+import { homedir } from 'node:os';
+
 export const PAGE_POLICY = "default-src 'none'; style-src 'unsafe-inline'";
 const DECISIONS = { merge: 'merged', accept: 'accepted', pr: 'pull request opened', reject: 'rejected', stop: 'stopped' };
 
@@ -12,9 +14,13 @@ p { margin: .4rem 0; } .soft, small { color: var(--soft); } small { display: blo
 ul { margin: 0; padding-left: 1.2rem; } li { margin: .45rem 0; }
 @media print { :root { --ink: #000; --soft: #444; --line: #bbb; --paper: #fff; } body { max-width: none; padding: 0; } li { break-inside: avoid; } }`;
 
-// Full paths of this PC become the file's name: the page may be sent to others. A folder's name can hold spaces, so those run up to the next backslash.
-const LOCAL = /(?:[A-Za-z]:\\|\\\\)(?:[^\\/:*?"<>|\r\n]+\\)*[^\\/\s:*?"<>|,;]*|(?:\b[A-Za-z]:\/|(?<![\w./])\/(?:home|Users|mnt|tmp|var|opt)\/)[^\s"'<>,;]*/g;
-const withoutFolders = text => String(text ?? '').replace(LOCAL, path => path.split(/[\\/]/).filter(Boolean).at(-1) ?? '');
+// Full paths of this PC become the file's name: the page may be sent to others. A folder's name can hold spaces, so a path runs up to its last slash;
+// rather a word too many goes than a folder stays. The home folder goes first, because it ends in the owner's name.
+const literal = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const [first, ...rest] = homedir().split(/[\\/]+/).filter(Boolean).map(literal);
+const HOME = new RegExp([first.endsWith(':') ? `(?:${first}|/${first[0]})` : `[\\\\/]+${first}`, ...rest].join('[\\\\/]+') + '(?![\\w-])', 'gi');
+const LOCAL = /(?:\b[A-Za-z]:[\\/]+|\\\\+|(?<![\w./])\/(?:home|Users|mnt|tmp|var|opt|[a-z])\/)(?:[^\\/:*?"<>|\r\n]*[^\\/:*?"<>|\s][\\/]+)*[^\\/\s:*?"'<>|,;]*/g;
+const withoutFolders = text => String(text ?? '').replace(HOME, 'C:/the home folder').replace(LOCAL, path => path.split(/[\\/]/).filter(Boolean).at(-1) ?? '');
 const html = text => withoutFolders(text).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const day = when => new Date(when).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
 

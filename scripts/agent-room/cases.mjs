@@ -63,7 +63,7 @@ const isKept = (dataDir, id) => existsSync(join(dataDir, 'cases', id, 'case.json
 // guessing: { n, agent } while a small model thinks about problem n.
 export function shown(full, dataDir, guessing = null) {
   const state = { ...full };
-  for (const key of ['troubles', 'evidence', 'seen']) delete state[key];
+  for (const key of ['troubles', 'troubleCount', 'evidence', 'seen']) delete state[key];
   const found = full.evidence;
   const card = cardOf(full);
   if (!card) return { ...state, wentWrong: null };

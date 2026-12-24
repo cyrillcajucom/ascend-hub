@@ -8,6 +8,13 @@ export const names = ids => {
   return list.length > 1 ? `${list.slice(0, -1).join(', ')} and ${list.at(-1)}` : list[0];
 };
 
+// The orchestrator's summary of a finished build. Sessions saved before it was kept have it as their last message.
+export function closingSummary(state, transcript) {
+  if (state.summary) return state.summary;
+  const final = transcript.findLast(m => m.from === state.roles?.orchestrator);
+  return final ? splitProposal(final.text).summary : null;
+}
+
 const question = state => {
   const asked = state.stage === 'build' && (state.questions ?? []).find(q => q.waiting);
   if (!asked || (state.pause && state.pause.kind !== 'question' && state.pause.kind !== 'rate-limit')) return null;
@@ -42,8 +49,7 @@ export function attention(state, transcript = []) {
     const summary = `Task ${task.id}, ${task.title}, was raced. The judge picked ${AGENT_NAMES[pick]}'s attempt${why} ${rest} also passed. Approve keeps the judge's pick; pick another on the Hub page.`;
     return { kind: 'gate', gate, summary, options: [], decisions: ['approve'] };
   }
-  const final = transcript.findLast(m => m.from === state.roles?.orchestrator);
-  const text = splitProposal(final?.text ?? 'The work is finished.').summary.replace(/\s+/g, ' ').trim();
+  const text = (closingSummary(state, transcript) ?? 'The work is finished.').replace(/\s+/g, ' ').trim();
   const cut = text.length > 400 ? `${text.slice(0, 397).trimEnd()}...` : text;
   const memory = state.memoryProposal ?? [];
   if (!state.repo) return { kind: 'gate', gate, summary: cut, options: [], decisions: ['accept', 'reject'], memory };

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { sessionDigest } from '../../scripts/agent-room/export.mjs';
 import { headCommit } from '../../scripts/agent-room/project.mjs';
 import { RoomSession } from '../../scripts/agent-room/session.mjs';
 import { fakeRunTurn, json, tempRoom, testSettings } from './helpers.mjs';
@@ -188,4 +189,35 @@ test('each repo of a session is looked at', async () => {
   assert.equal(calls.filter(c => c.stage === 'docs').length, 2);
   assert.equal(readFileSync(join(session.state.extraRepos[0].worktree, 'README.md'), 'utf8').trim(), 'right in other');
   assert.deepEqual(session.state.docs.files, ['README.md', `${otherId}/README.md`]);
+});
+
+test('a program that still runs in a new folder does not hold up the result', { timeout: 60_000 }, async t => {
+  let child;
+  const run = await build({ docs: async c => {
+    if (!child) {
+      const cwd = join(c.cwd, 'tmp-out');
+      mkdirSync(cwd);
+      writeFileSync(join(cwd, 'x.txt'), 'x');
+      child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { cwd, stdio: 'ignore' });
+      t.after(() => child.kill());
+      await new Promise(resolve => child.once('spawn', resolve));
+    }
+    return { text: 'Changed one word.', files: { 'README.md': NEW, 'src/app.js': 'broken' } };
+  } });
+  const { state } = run.session;
+  assert.deepEqual([state.stage, state.pause], ['gate-result', null]);
+  assert.equal(read(run, 'src/app.js'), APP);
+  assert.deepEqual(state.docs.files, ['README.md']);
+  assert.equal(execFileSync('git', ['show', '--format=', '--name-only', 'HEAD'], { cwd: state.projectDir, encoding: 'utf8' }).trim(), 'README.md', 'what could not be removed is not committed');
+  if (process.platform === 'win32') assert.ok(state.docs.report.some(l => l.includes('tmp-out') && l.includes('could not be removed')), state.docs.report.join('\n'));
+});
+
+test('the owner reads the summary of the build at the result, not the reply about the docs', async () => {
+  const run = await build({ finish: 'The export writes JSON now.', docs: () => ({ text: 'Changed one word.', files: { 'README.md': NEW } }) });
+  assert.match(run.session.view().attention.summary, /The export writes JSON now\./);
+  assert.doesNotMatch(run.session.view().attention.summary, /one word/);
+  assert.equal(sessionDigest(run.session.state, run.session.transcript).summary, 'The export writes JSON now.');
+  const { summary, ...old } = run.session.state;
+  assert.equal(summary, 'The export writes JSON now.');
+  assert.equal(sessionDigest(old, run.session.transcript.filter(m => m.text !== 'Changed one word.')).summary, 'The export writes JSON now.', 'a session saved before still has its summary');
 });

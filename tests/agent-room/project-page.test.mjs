@@ -254,3 +254,16 @@ test('each repo of a session gets its own lines', async () => {
   assert.deepEqual([main, other].map(dir => texts(pageView(room.dataDir, projectKey({ projectDir: dir })).working)), [['Main thing.'], ['Other thing.']]);
   assert.equal(JSON.parse(readFileSync(join(session.dir, 'state.json'), 'utf8')).stage, 'done');
 });
+
+test('removing a line never brings back the one it replaced, and an emptied page can be described again', async () => {
+  const p = projectWith({ 'src/a.js': 'You can export as text.' });
+  const [old] = pageView(p.dataDir, p.key).working;
+  addSession(p.dataDir, { ...p.state, id: '2-bbbbbb' }, { decision: 'accept', page: { ...NONE, changed: [{ text: 'You can export as JSON.', files: ['src/a.js'], was: old.id }] } });
+  const [now] = pageView(p.dataDir, p.key).working;
+  editItem(p.dataDir, p.key, { do: 'remove', id: now.id });
+  const view = pageView(p.dataDir, p.key);
+  assert.deepEqual([view.working, view.empty, listProjects(p.dataDir)[0].empty], [[], true, true]);
+  await describeProject(p.dataDir, p.key, { ask: async () => json({ items: [{ text: 'You can export planets.', files: ['src/a.js'] }] }) });
+  const again = pageView(p.dataDir, p.key);
+  assert.deepEqual([texts(again.working), again.recent.length], [['You can export planets.'], 2]);
+});

@@ -134,3 +134,21 @@ test('rejecting deletes every branch, and a rewind resets each repo to where its
   assert.equal(git(web, 'branch', '--list', 'room/*').stdout.trim(), '', 'the web branch is gone');
   assert.equal(git(api, 'branch', '--list', 'room/*').stdout.trim(), '', 'the api branch is gone');
 });
+
+test('going back still works after one repo was merged and the main one refused', { timeout: 60_000 }, async () => {
+  const { api, web, opts } = setup(respondWith());
+  const session = RoomSession.create(opts, { project: 'app', task: 't', repo: web, extraRepos: [api], roles: { ...ROLES, reviewer: null } });
+  await session.kick();
+  await session.gate({ gate: 'plan', decision: 'approve' });
+  assert.equal(session.state.stage, 'gate-result');
+  writeFileSync(join(web, 'own.js'), 'own');
+  git(web, 'add', '-A');
+  git(web, 'commit', '-qm', 'my own work');
+  assert.throws(() => session.gate({ gate: 'result', decision: 'merge' }), { code: 'MERGE_REFUSED' });
+  assert.equal(session.state.extraRepos[0].finished, 'merge');
+  const main = session.state.plan.tasks.find(t => t.repo !== 'api').id;
+  await session.rewind({ to: 'task', task: main });
+  assert.deepEqual([session.state.stage, session.state.pause], ['gate-result', null]);
+  await session.gate({ gate: 'result', decision: 'accept' });
+  assert.equal(session.state.stage, 'done');
+});

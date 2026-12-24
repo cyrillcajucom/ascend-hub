@@ -348,7 +348,10 @@ test('projects: every known folder is listed, one is described when asked, and i
   assert.deepEqual([planets.name, planets.at, planets.empty], ['planets', null, true]);
   const at = `/projects/${planets.key}`;
   assert.deepEqual((await call('GET', at)).page.working, []);
-  for (let i = 0; i < 100 && (await call('GET', '/status')).agents.codex.state !== 'ready'; i++) await new Promise(r => setTimeout(r, 10));
+  const allReady = async () => Object.values((await call('GET', '/status')).agents).every(a => a.state === 'ready');
+  for (let i = 0; i < 100 && !(await allReady()); i++) await new Promise(r => setTimeout(r, 10));
+  const { path } = await call('POST', '/desk/paths', { name: 'Projects', kind: 'path' });
+  assert.equal((await call('POST', `/desk/paths/${path.id}`, { repo: dir, agents: ['agy'] })).status, 200);
   assert.equal((await call('POST', `${at}/describe`)).status, 202);
   assert.equal((await call('POST', `${at}/describe`)).status, 409, 'one at a time');
   assert.equal((await call('GET', at)).describing, true);
@@ -356,7 +359,7 @@ test('projects: every known folder is listed, one is described when asked, and i
   let view = await call('GET', at);
   for (let i = 0; i < 200 && view.describing; i++) { await new Promise(r => setTimeout(r, 20)); view = await call('GET', at); }
   assert.deepEqual([view.page.working.map(i => i.text), view.error], [['You can see planets.'], null]);
-  assert.deepEqual([asked.length, asked[0].cwd, asked[0].mode], [1, dir, 'read']);
+  assert.deepEqual([asked.length, asked[0].agent, asked[0].cwd, asked[0].mode], [1, 'agy', dir, 'read'], 'an AI that a path refuses does not get its folder this way');
   assert.equal((await call('POST', `${at}/describe`)).error, 'PAGE_NOT_EMPTY');
   assert.deepEqual((await call('POST', at, { do: 'remove', id: view.page.working[0].id })).page.working, []);
   assert.equal((await call('POST', at, { do: 'remove', id: 'x' })).status, 404);

@@ -17,11 +17,27 @@ test('only questions that stand on their own count as general', () => {
 });
 
 test('the same question in other words has the same key, a look-alike has not', () => {
-  const same = [['what is a debounce function', 'Explain what a debounce function is'], ['difference between tcp and udp', 'What is the difference between TCP and UDP?'], ['what is a foreign key', 'explain foreign keys'], [QUESTION, SAME]];
+  const same = [['what is a debounce function', 'Explain what a debounce function is'], ['difference between tcp and udp', 'What is the difference between TCP and UDP?'], ['what is a foreign key', 'explain foreign keys'], [QUESTION, SAME],
+    ['What does idempotent mean?', 'What is the meaning of idempotent?'], ['how to reverse a list in Python', 'How can I reverse a list in Python?'], ['What is a closure?', 'What are closures?'], ['What is CI/CD?', 'explain CI/CD please']];
   const other = [['convert 5 miles to km', 'convert 5 km to miles'], ['convert 5 miles to km', 'convert 15 miles to km'], ['is it safe to delete node_modules', 'is it not safe to delete node_modules'],
     ['why use a class', 'when to use a class'], ['how to enable dark mode', 'how to disable dark mode'], ['who made linux', 'when was linux made'], ['what is C', 'what is C++'], ['what is C', 'what is C#']];
   for (const [a, b] of same) assert.equal(questionKey(a), questionKey(b), a);
   for (const [a, b] of other) assert.notEqual(questionKey(a), questionKey(b), a);
+});
+
+test('a look-alike never gets the answer of another question', () => {
+  // Either one of the two stands for nothing that can be looked up, or their keys differ.
+  const apart = (a, b) => !isGeneral(a, []) || !isGeneral(b, []) || questionKey(a) !== questionKey(b);
+  for (const [a, b] of [
+    ['What does == do in JavaScript?', 'What does === do in JavaScript?'], ['What does === do in JavaScript?', 'What is JavaScript?'], ['What is 10 * 4?', 'What is 10 / 4?'], ['What is 10-4?', 'What is 10/4?'],
+    ['What does ls -a do?', 'What does ls do?'], ['What does & do in C?', 'What does * do in C?'], ['What does $? mean in bash?', 'What does $@ mean in bash?'], ['What happens at -5 °C?', 'What happens at 5 °C?'],
+    ['What does with do in Python?', 'What is Python?'], ['What does with do in Python?', 'What does for do in Python?'], ['What does OR do in SQL?', 'What does IN do in SQL?'],
+    ['What is the difference between in and on?', 'What is the difference between to and for?'], ['difference between some and any', 'difference between do and does'],
+    ['What is CSS?', 'What is CS?'], ['what is ios', 'what is io'], ['What is red?', 'What is R?'], ['What is IT support?', 'What is support?'],
+    ['What does vitamin A do?', 'What does a vitamin do?'], ['What is vitamin a good for?', 'What is a vitamin good for?'], ['What is an A record?', 'What is a record?'], ['What is :: in C++?', 'What is ; in C++?'],
+  ]) assert.ok(apart(a, b), `${a} | ${b}`);
+  for (const nothing of ['What can you do?', 'What does it mean?', 'how do you do it?']) assert.ok(!isGeneral(nothing, []), nothing);
+  for (const plain of ['What is CI/CD?', "What's a well-known port?", 'What is C#?', 'What is the difference between TCP/IP and UDP?', 'What does "idempotent" mean?', 'How do I reverse a list in Python 3.12?']) assert.ok(isGeneral(plain, []), plain);
 });
 
 test('a repeated general question is answered from the chats, in any path, for 30 days', async () => {

@@ -102,7 +102,7 @@ export function addSession(dataDir, state, { decision, page, now = Date.now() })
 export function pageView(dataDir, key, folders = []) {
   const record = recordOf(dataDir, key, folders);
   const entries = record.entries.filter(e => !e.hidden);
-  const view = { key, name: record.name, at: record.sessions.at(-1)?.at ?? record.described ?? null, working: [], added: [], removed: [], progress: [], problems: [], recent: record.sessions.slice(-10).reverse(), gone: [], unchecked: [], behind: 0, empty: !record.entries.length };
+  const view = { key, name: record.name, at: record.sessions.at(-1)?.at ?? record.described ?? null, working: [], added: [], removed: [], progress: [], problems: [], recent: record.sessions.slice(-10).reverse(), gone: [], unchecked: [], behind: 0, empty: isBare(record) };
   const shown = ({ id, kind, text, files, at, from, branch, url }) => ({ id, kind, text, files, at, ...(from ? { from } : {}), ...(branch ? { branch } : {}), ...(url ? { url } : {}) });
   let code;
   try {
@@ -110,7 +110,8 @@ export function pageView(dataDir, key, folders = []) {
     code = { at, commits: new Set(commitsOf(record.dir, at)), files: new Set(treeAt(record.dir, at).keys()) };
   } catch { return { ...view, unchecked: entries.filter(e => e.kind !== 'fixed').map(shown).reverse() }; }
   const here = e => e.merged || code.commits.has(e.commit);
-  const replaced = new Set(entries.filter(e => e.was && here(e)).map(e => e.was));
+  // A line the owner removed still stands for the one it replaced; else the older one would come back.
+  const replaced = new Set(record.entries.filter(e => e.was && here(e)).map(e => e.was));
   const moves = new Map();
   const follow = e => {
     if (e.files.every(f => code.files.has(f))) return e.files;
@@ -134,6 +135,12 @@ export function pageView(dataDir, key, folders = []) {
   const told = [record.head, ...entries.slice(-50).map(e => e.commit)].filter(Boolean);
   view.behind = told.length ? commitsSince(record.dir, code.at, [...new Set(told)]) : 0;
   return view;
+}
+
+// Nothing on it, or the owner removed it all.
+function isBare({ entries }) {
+  const replaced = new Set(entries.map(e => e.was));
+  return entries.every(e => e.hidden || e.kind === 'fixed' || replaced.has(e.id));
 }
 
 // The project's own branch, or what is checked out when that has another name now.
@@ -167,7 +174,7 @@ export function editItem(dataDir, key, { do: what, id } = {}) {
 export function listProjects(dataDir, folders = []) {
   const root = join(dataDir, 'projects');
   const known = existsSync(root) ? readdirSync(root).filter(f => KEY.test(f.replace(/\.json$/, ''))).map(f => readJson(join(root, f))).filter(Boolean) : [];
-  const pages = known.map(r => ({ key: r.key, name: r.name, at: r.sessions.at(-1)?.at ?? r.described ?? null, empty: !r.entries.length })).sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  const pages = known.map(r => ({ key: r.key, name: r.name, at: r.sessions.at(-1)?.at ?? r.described ?? null, empty: isBare(r) })).sort((a, b) => String(b.at).localeCompare(String(a.at)));
   const rest = folders.filter(f => existsSync(join(f, '.git'))).map(blank).filter(r => !known.some(k => k.key === r.key));
   return [...pages, ...rest.map(r => ({ key: r.key, name: r.name, at: null, empty: true }))];
 }
@@ -175,7 +182,7 @@ export function listProjects(dataDir, folders = []) {
 // The first page of a project that already existed: one reading turn, when the owner asks for it. ask(prompt, folder) gives the AI's words, or null.
 export async function describeProject(dataDir, key, { folders = [], ask, now = Date.now() }) {
   const record = recordOf(dataDir, key, folders);
-  if (record.entries.length) throw roomError('PAGE_NOT_EMPTY', 'This project already has a page.');
+  if (!isBare(record)) throw roomError('PAGE_NOT_EMPTY', 'This project already has a page.');
   const commit = tipOf(record);
   const files = [...treeAt(record.dir, commit).keys()];
   const said = extractJsonBlock(await ask(describePrompt(record.name), record.dir) ?? '');

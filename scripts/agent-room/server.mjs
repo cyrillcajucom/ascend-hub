@@ -16,7 +16,7 @@ import { AGENT_IDS } from './parse.mjs';
 import { listDebateFolders, listRepos, resolveRepo, roomDataDir, roomError } from './paths.mjs';
 import { finishWorktree, producedBlob, producedFiles, producedZip, projectFile, projectFiles, rootCommit, suggestCheck } from './project.mjs';
 import { PAGE_POLICY, projectHtml } from './page-html.mjs';
-import { describeProject, editItem, listProjects, pageView } from './project-page.mjs';
+import { describeProject, editItem, listProjects, pageView, projectKey } from './project-page.mjs';
 import { AGENT_NAMES } from './prompts.mjs';
 import { claudeQuota, fullness, latestCodexQuota, quotaWarning, readAgyQuota } from './quota.mjs';
 import { freeCheck, needsRealQuestion } from './ready.mjs';
@@ -324,8 +324,11 @@ export async function startRoomServer({ dataDir, settings, runTurn: runCli = rea
     describing = key;
     delete failed[key];
     const ask = async (prompt, repo) => {
-      let why = 'No AI is ready.';
-      for (const id of agentOrder('normal', settings.models, readyAgents(), { ...desk, now: now() })) {
+      // Hub picks the AI here, so one that a path with this folder refuses is left out.
+      const paths = brain.list().filter(p => p.repo && projectKey({ projectDir: p.repo }) === key);
+      const allowed = readyAgents().filter(id => paths.every(p => p.agents.includes(id)));
+      let why = 'No AI is ready that may read this folder.';
+      for (const id of agentOrder('normal', settings.models, allowed, { ...desk, now: now() })) {
         const answer = await desk.runAgent(id, settings.models.normal[id], { prompt, repo, signal: AbortSignal.timeout(settings.timeouts.chat) });
         if (answer.text) return answer.text;
         why = `${AGENT_NAMES[id]} ${answer.why}.`;

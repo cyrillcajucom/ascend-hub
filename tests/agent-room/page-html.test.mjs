@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { projectHtml } from '../../scripts/agent-room/page-html.mjs';
@@ -29,6 +30,10 @@ test('folders of this PC go, the rest of the line stays', () => {
   const shown = text => /<li>(.*?)<\/li>/.exec(projectHtml({ ...EMPTY, problems: [{ text, files: [] }] }, { now }))[1];
   assert.equal(shown('Slow in C:\\Users\\Ann Lee\\work\\a.js on phones'), 'Slow in a.js on phones');
   assert.equal(shown('Slow in C:/Users/ann/a.js and /home/ann/b.js, or \\\\pc\\share\\c.js'), 'Slow in a.js and b.js, or c.js');
+  assert.equal(shown('Slow in C:/Users/Ann Lee/planets/a.js and D:/My Work/planets/src/b.js'), 'Slow in a.js and b.js');
+  assert.equal(shown("ENOENT: 'D:\\\\work\\\\planets\\\\a.js'"), 'ENOENT: &#39;a.js&#39;');
+  assert.equal(shown('Slow in /d/work/planets/a.js'), 'Slow in a.js');
+  for (const at of [homedir(), homedir().replaceAll('\\', '/'), homedir().replaceAll('\\', '\\\\')]) assert.equal(shown(`Writes into ${at} by itself`), 'Writes into the home folder by itself');
   assert.equal(shown('Reads src/a.js; a ratio of 1/2 and 10:30/11 stay'), 'Reads src/a.js; a ratio of 1/2 and 10:30/11 stay');
 });
 

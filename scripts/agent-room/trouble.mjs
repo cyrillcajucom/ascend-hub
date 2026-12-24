@@ -20,7 +20,9 @@ export function addTrouble(state, { kind, task, agent, why, ...more }) {
   const last = troubles.at(-1);
   if (kind === 'limit' && last?.kind === 'limit' && last.agent === agent && !last.over) return last; // one long wait
   const given = Object.entries({ task, agent, ...more }).filter(([, value]) => value !== undefined && value !== null);
-  const trouble = { n: (last?.n ?? 0) + 1, at: new Date().toISOString(), kind, ...Object.fromEntries(given), why: String(why).trim().slice(0, MAX_WHY) };
+  // A number is never used again, also after going back: the card, its guess and a kept case are found by it.
+  state.troubleCount = (state.troubleCount ?? last?.n ?? 0) + 1;
+  const trouble = { n: state.troubleCount, at: new Date().toISOString(), kind, ...Object.fromEntries(given), why: String(why).trim().slice(0, MAX_WHY) };
   state.troubles = [...troubles, trouble].slice(-MAX_TROUBLES);
   return trouble;
 }

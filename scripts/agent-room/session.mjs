@@ -7,7 +7,7 @@ import { conversationId, errorText, RATE_LIMITED, shellCommands, skillReads, sub
 import { dangerousCommand } from './guard.mjs';
 import { AGENT_IDS, extractJsonBlock, isReady, readPick, samePick, validateJudge, validatePlan, validateProgress, validateReassign, validateRoles, validateVerdict } from './parse.mjs';
 import { PROJECT_NAME, freeName, resolveDebateFolder, resolveProjectDir, resolveRepo, roomError } from './paths.mjs';
-import { branchDiff, commitAll, commitDiff, createProject, patchOf, createWorktree, suggestCheck, deleteBranch, excludeFromGit, fastForward, finishWorktree, githubItem, headCommit, lastCommitDiff, linkDependencies, openPullRequest, postPrReview, producedFiles, renderPlan, resetTo, rollback, rootCommit, runCheck, workingDiff, coveragePercent, trackedFiles, treeAt } from './project.mjs';
+import { branchDiff, commitAll, commitDiff, commitOnly, putBack, untracked, createProject, patchOf, createWorktree, suggestCheck, deleteBranch, excludeFromGit, fastForward, finishWorktree, githubItem, headCommit, lastCommitDiff, linkDependencies, openPullRequest, postPrReview, producedFiles, renderPlan, resetTo, rollback, rootCommit, runCheck, workingDiff, coveragePercent, trackedFiles, treeAt } from './project.mjs';
 import { projectName } from './project-name.mjs';
 import { AGENT_NAMES, buildPrompt } from './prompts.mjs';
 import { attention, GATES, names } from './attention.mjs';
@@ -669,7 +669,8 @@ export class RoomSession {
   // Every folder this session builds in, with the commit it began from. The main one has no id: its files are named without one.
   get places() {
     const { repo, projectDir, extraRepos = [] } = this.state;
-    return [{ id: '', dir: projectDir, base: repo?.base ?? rootCommit(projectDir) }, ...extraRepos.map(e => ({ id: e.id, dir: e.worktree, base: e.base }))];
+    // An extra repo that is merged or given up already has no folder of this session any more.
+    return [{ id: '', dir: projectDir, base: repo?.base ?? rootCommit(projectDir) }, ...extraRepos.filter(e => !e.finished).map(e => ({ id: e.id, dir: e.worktree, base: e.base }))];
   }
 
   repoOf(task) { return this.repoList.find(r => r.id === task?.repo) ?? null; }
@@ -1363,7 +1364,8 @@ export class RoomSession {
     if (text === null) return;
     const { summary, notes, skill, docs, page } = splitProposal(text);
     this.state.page = pageOf(page, { tasks: this.state.plan.tasks, changed, lines, paths: new Set(this.places.flatMap(p => [...treeAt(p.dir, 'HEAD').keys()].map(f => inPlace(p, f)))),
-      filesOf: t => filesOfCommit(this.taskDir(t), t.commit).map(f => inPlace(this.places.find(p => p.dir === this.taskDir(t)), f)) });
+      filesOf: t => this.places.filter(p => p.dir === this.taskDir(t)).flatMap(p => filesOfCommit(p.dir, t.commit).map(f => inPlace(p, f))) });
+    this.state.summary = summary;
     this.state.memoryProposal = notes;
     this.state.skillProposal = skill;
     if (this.state.repo) {
@@ -1388,7 +1390,7 @@ export class RoomSession {
     Object.assign(docs, { files: [], report: [], commits: {}, note: '' });
     this.save();
     // After a restart the last try may have left anything, even commits.
-    for (const { id, dir } of this.places) resetTo(dir, docs.from[id]);
+    for (const { id, dir } of this.places) await putBack(dir, docs.from[id]);
     let asked = false;
     for (const place of this.places) {
       const named = line => inPlace(place, line);
@@ -1406,8 +1408,9 @@ export class RoomSession {
       } catch (error) {
         docs.report.push(named(`The docs could not be checked: ${error.message}`));
       }
-      if (state.stage === 'stopped' || !docs.commits[place.id]) resetTo(place.dir, docs.from[place.id]);
+      if (state.stage === 'stopped' || !docs.commits[place.id]) await putBack(place.dir, docs.from[place.id]);
       if (state.stage === 'stopped') return;
+      docs.report.push(...untracked(place.dir).map(f => `${named(f)} could not be removed. A program that the docs turn started may still use it.`));
     }
     docs.note = docs.files.length ? `Corrected ${docs.files.join(', ')}.` : asked ? `${AGENT_NAMES[lead]} did not correct the docs${sessionLimitHit(state) ? ', because the session is at its limit' : ''}.`
       : docs.report.length ? 'Look at these lines in the docs yourself.' : 'This build made nothing in the docs wrong.';
@@ -1444,12 +1447,12 @@ export class RoomSession {
         .catch(error => { this.say('room', `The docs turn failed: ${error.message}`); return null; });
       if (this.state.stage === 'stopped') return { files: [], left: [] };
       if (reply !== null) texts = new Map(work.files.map(f => [f, readDoc(dir, f)]).filter(([f, text]) => text && !was.get(f)?.equals(text)));
-      resetTo(dir, from);
+      await putBack(dir, from);
       for (const [file, text] of texts) writeFileSync(join(dir, file), text);
       wrong = [...texts.keys()].flatMap(wrongIn).filter(w => !early.has(`${w.file} ${w.command}`));
       if (reply === null || !wrong.length) break;
     }
-    const commit = texts.size ? commitAll(dir, work.readme && texts.size === 1 && texts.has('README.md') ? 'docs: add a README' : 'docs: correct what this build changed') : null;
+    const commit = texts.size ? commitOnly(dir, [...texts.keys()], work.readme && texts.size === 1 && texts.has('README.md') ? 'docs: add a README' : 'docs: correct what this build changed') : null;
     const stale = staleDocs(dir, base).filter(s => work.files.includes(s.file));
     const left = [
       ...stale.map(staleLine),
@@ -1600,9 +1603,11 @@ export class RoomSession {
   // shortcut: with several repos only the main one is kept; write one diff for each if test cases for those are ever needed.
   refusedWork() {
     const { repo, projectDir } = this.state;
-    const work = { commit: headCommit(projectDir), base: repo?.base ?? rootCommit(projectDir) };
-    if (repo) writeFileSync(join(this.dir, REJECTED), patchOf(projectDir, work.base, work.commit));
-    return work;
+    try {
+      const work = { commit: headCommit(projectDir), base: repo?.base ?? rootCommit(projectDir) };
+      if (repo) writeFileSync(join(this.dir, REJECTED), patchOf(projectDir, work.base, work.commit));
+      return work;
+    } catch { return {}; } // too big or gone: no test case then, but the owner can always reject
   }
 
   // The project's page takes in what the owner approved. The decision stands whatever happens here.
@@ -1728,6 +1733,7 @@ export class RoomSession {
     state.pause = null;
     delete state.docs;
     delete state.page;
+    delete state.summary;
     state.memoryProposal = [];
     this.say('room', `Owner rewound the session to ${label}.`);
     this.save();

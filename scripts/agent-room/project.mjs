@@ -44,6 +44,14 @@ export function commitAll(dir, message) {
   return headCommit(dir);
 }
 
+// Commits only these files; whatever else lies around stays out.
+export function commitOnly(dir, files, message) {
+  git(dir, ['--literal-pathspecs', 'add', '--', ...files]);
+  if (git(dir, ['diff', '--cached', '--name-only']).trim() === '') return null;
+  git(dir, ['commit', '-q', '--no-verify', '-m', message]);
+  return headCommit(dir);
+}
+
 export function headCommit(dir) {
   return git(dir, ['rev-parse', '--short', 'HEAD']).trim();
 }
@@ -52,6 +60,24 @@ export function headCommit(dir) {
 export function resetTo(dir, commit) {
   git(dir, ['reset', '-q', '--hard', commit]);
   git(dir, ['clean', '-fdq']);
+}
+
+// The same after a turn that may have left a program running. Windows keeps the folder such a program works in, so that is tried again for a moment
+// and then left alone. The files Git knows are always as in the commit, or this throws.
+export async function putBack(dir, commit) {
+  for (let tries = 1; ; tries++) {
+    try {
+      return resetTo(dir, commit);
+    } catch {
+      if (tries === 5) return void git(dir, ['reset', '-q', '--hard', commit]);
+      await new Promise(resolve => setTimeout(resolve, 300));
+    }
+  }
+}
+
+// Files and folders that are neither in Git nor ignored.
+export function untracked(dir) {
+  return git(dir, ['ls-files', '--others', '--exclude-standard', '--directory', '-z']).split('\0').filter(Boolean);
 }
 
 export function rollback(dir) {

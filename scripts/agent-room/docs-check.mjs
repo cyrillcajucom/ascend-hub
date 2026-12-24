@@ -7,14 +7,15 @@ import { changedBetween, textsAt, treeAt } from './project.mjs';
 // commands whose script or file is gone. A wrong explanation is not found here; for those the lead AI says what it noticed.
 
 const DOC = /\.(?:md|mdx|rst)$/i;
-const INSTRUCTIONS = ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md']; // they steer the AIs, so an AI never rewrites them on its own
+// Files that steer the AIs: an AI never rewrites those on its own.
+const INSTRUCTION = /(?:^|\/)(?:(?:AGENTS|CLAUDE|GEMINI|SKILL|copilot-instructions)\.md$|\.(?:claude|codex|gemini|agents|cursor)\/)|\.instructions\.md$/i;
 // The room's own files, and what was true on its day: lists of changes, and files with a date in their name.
 const RECORDS = /^(?:PLAN|SUMMARY)\.md$|(?:^|\/)(?:CHANGELOG|CHANGES|HISTORY)\.\w+$|(?:^|\/)\d{4}-\d\d-\d\d[^/]*$/i;
 const NO_CODE = /(?:^|\/)(?:node_modules|dist|\.next)\/|lock(?:\.json|\.yaml|b)?$|\.(?:png|jpe?g|gif|ico|woff2?|onnx|glb|mp[34]|wav|ogg|pdf|zip|svg|webp)$/i;
 const MAX_FILES = 8;
 
 const isDoc = path => DOC.test(path) && !RECORDS.test(path) && !NO_CODE.test(path);
-const isInstruction = path => INSTRUCTIONS.includes(basename(path));
+const isInstruction = path => INSTRUCTION.test(path);
 const isCode = path => !DOC.test(path) && !NO_CODE.test(path);
 
 // The parts of a doc that quote code, each with its line: `spans`, and every line of a code block.
@@ -84,7 +85,7 @@ export function readDoc(dir, file) {
 }
 
 // What the docs at `to` name although it is gone: { file, line, word } for words that were in the code at base and are nowhere in it now, and
-// for commands that worked at base. What was already wrong before is not this build's fault.
+// for commands that cannot work. What the same doc already named wrongly at base is not this build's fault.
 export function staleDocs(dir, base, to = 'HEAD') {
   const now = projectAt(dir, to);
   const docs = textsAt(dir, to, [...now.paths].filter(isDoc));
@@ -98,8 +99,9 @@ export function staleDocs(dir, base, to = 'HEAD') {
     .filter(w => was.includes(w.word) && !is.includes(w.word));
   const all = words.length ? textOf(to, [...now.paths]) : '';
   const stale = words.filter(w => !all.includes(w.word));
+  const earlier = textsAt(dir, base, [...docs.keys()].filter(p => before.paths.has(p)));
   for (const [file, text] of docs) {
-    const early = new Set(missing(text, before).map(w => w.command));
+    const early = new Set(missing(earlier.get(file) ?? '', before).map(w => w.command));
     for (const { line, command } of real(dir, missing(text, now))) {
       if (!early.has(command) && !stale.some(s => s.file === file && s.line === line && command.includes(s.word))) stale.push({ file, line, word: command });
     }
@@ -107,7 +109,7 @@ export function staleDocs(dir, base, to = 'HEAD') {
   return stale.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
 }
 
-export const staleLine = ({ file, line, word }) => `${file} line ${line} names ${word}, which is gone.`;
+export const staleLine = ({ file, line, word }) => (word.includes(' ') ? commandLine(file, { line, command: word }) : `${file} line ${line} names ${word}, which is gone.`);
 export const noticedLine = ({ file, wrong }) => `${file}: ${wrong}`;
 export const commandLine = (file, { line, command }) => `${file} line ${line}: "${command}" does not exist.`;
 

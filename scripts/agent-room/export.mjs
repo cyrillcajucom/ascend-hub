@@ -1,4 +1,4 @@
-import { splitProposal } from './memory.mjs';
+import { closingSummary } from './attention.mjs';
 import { AGENT_NAMES } from './prompts.mjs';
 
 const who = id => (id === 'room' ? 'Room' : AGENT_NAMES[id] ?? id);
@@ -23,8 +23,7 @@ function taskLine(t) {
 // The orchestrator's closing summary, once the build reached the result gate; its memory json block is left out.
 function summaryOf(state, transcript) {
   if (state.mode === 'debate' || !state.stageLog?.some(s => s.stage === 'gate-result')) return null;
-  const final = transcript.findLast(m => m.from === state.roles?.orchestrator);
-  return final ? splitProposal(final.text).summary : null;
+  return closingSummary(state, transcript);
 }
 
 // What a session came to, without its conversation: the Markdown export and the read-only summary page share it.

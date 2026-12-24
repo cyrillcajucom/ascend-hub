@@ -83,3 +83,19 @@ test('a new project where nothing was built gets no README', () => {
   change(dir, { 'PLAN.md': 'plan', 'SUMMARY.md': 'nothing' });
   assert.equal(docsWork({ dir, base, isNew: true }), null);
 });
+
+test('a doc the build wrote itself is checked too', () => {
+  const { dir, base } = repo({ 'docs/old.md': 'Try `npm run gone`.\n', 'package.json': '{"scripts":{"test":"x"}}' });
+  change(dir, { 'README.md': 'Start with `npm run dev` or `node src/server.js`, check with `npm test`.\n', 'src/app.js': '1' });
+  assert.deepEqual(staleDocs(dir, base).map(s => [s.file, s.word]), [['README.md', 'npm run dev'], ['README.md', 'node src/server.js']]);
+  assert.deepEqual(docsWork({ dir, base, isNew: true }).files, ['README.md']);
+});
+
+test('no file that steers the AIs is ever given to an AI to change', () => {
+  const steering = ['AGENTS.md', 'sub/CLAUDE.md', '.claude/skills/x/SKILL.md', '.claude/commands/go.md', '.github/copilot-instructions.md', '.github/instructions/js.instructions.md', 'skills/y/SKILL.md', '.cursor/rules/a.md'];
+  const { dir, base } = repo({ ...Object.fromEntries(steering.map(f => [f, 'Edit `src/a.js`.'])), 'src/a.js': '1' });
+  change(dir, { 'src/a.js': null, 'src/b.js': '2' });
+  const work = docsWork({ dir, base });
+  assert.deepEqual(work.files, []);
+  assert.equal(work.report.length, steering.length);
+});

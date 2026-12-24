@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -206,4 +206,37 @@ test('the owner can say what was wrong once a session is rejected or stopped', a
   for (const bad of ['', '  ', 5, 'x'.repeat(501)]) assert.throws(() => session.setWhy(bad), { code: 'WHY_INVALID' });
   session.setWhy('  The page is\n too slow ');
   assert.equal(session.view().why, 'The page is too slow');
+});
+
+test('after going back, a new problem never shows the proof, the guess or the test case of an old one', { timeout: 60_000 }, async () => {
+  const { session } = await broken();
+  await session.guessed;
+  const old = session.view().wentWrong;
+  keepCase({ dataDir: session.dataDir, dir: session.dir, state: session.state });
+  assert.ok(old.guess);
+  await session.rewind({ to: 'task', task: 1 });
+  await session.guessed;
+  const card = session.view().wentWrong;
+  assert.ok(card.trouble.n > old.trouble.n);
+  assert.deepEqual([card.kept, card.keepable, card.guess?.by], [null, true, 'codex']);
+  assert.notEqual(session.state.evidence.n, old.trouble.n);
+  await session.stop();
+});
+
+test('a result can be rejected even when its change can no longer be read', async () => {
+  const { dataDir, buildsRoot } = tempRoom();
+  const repo = mkdtempSync(join(tmpdir(), 'ascend-reject-'));
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' });
+  writeFileSync(join(repo, 'a.js'), '1');
+  git('init', '-q', '-b', 'main'); git('config', 'user.email', 't@t'); git('config', 'user.name', 't'); git('add', '-A'); git('commit', '-qm', 'start');
+  const runTurn = fakeRunTurn(c => (c.stage === 'plan' ? { text: json({ tasks: [{ title: 'B', assignee: 'claude', description: 'd' }] }) } : c.stage === 'finish' ? { text: 'Done.' } : { text: 'ok', files: { 'b.js': '1' } }));
+  const session = RoomSession.create({ dataDir, settings: { ...testSettings(buildsRoot), debateFolders: [repo] }, runTurn }, { project: 'app', task: 't', repo, roles: { orchestrator: 'codex', coders: ['claude'], reviewer: null } });
+  await session.kick();
+  await session.gate({ gate: 'plan', decision: 'approve' });
+  assert.equal(session.state.stage, 'gate-result');
+  rmSync(session.state.projectDir, { recursive: true, force: true });
+  await session.gate({ gate: 'result', decision: 'reject' });
+  assert.equal(session.state.stage, 'rejected');
+  assert.equal(git('branch', '--list', 'room/*').trim(), '');
+  assert.deepEqual([session.view().wentWrong.trouble.kind, session.view().wentWrong.keepable], ['owner', false], 'the owner can still say what was wrong');
 });
