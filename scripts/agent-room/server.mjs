@@ -237,7 +237,12 @@ export async function startRoomServer({ dataDir, settings, runTurn = realRunTurn
   const tasks = new Tasks(brain);
   const reminders = new Reminders(brain);
   const trackers = new Trackers(brain, settings);
-  const desk = new DeskChat({ brain, settings, actions: new DeskActions({ brain, tasks, reminders, trackers }), runTurn, onQuota: recordQuota, stateOf: agent => agents[agent].state, quotaOf: agent => {
+  const room = {
+    start: body => { queue.add(body, 'desk'); runQueue(); },
+    folders: () => listDebateFolders(settings),
+    status: () => `${busy() ? `It is working on "${String(session.state.task).split('\n')[0].slice(0, 80)}".` : 'It is idle.'}${queue.items.length ? ` ${queue.items.length} waiting in its queue.` : ''}`,
+  };
+  const desk = new DeskChat({ brain, settings, actions: new DeskActions({ brain, tasks, reminders, trackers, room }), runTurn, onQuota: recordQuota, stateOf: agent => agents[agent].state, quotaOf: agent => {
     if (agent === 'codex') refreshCodexQuota();
     return quota[agent];
   } });

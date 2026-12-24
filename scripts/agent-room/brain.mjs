@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { AGENT_IDS } from './parse.mjs';
 import { resolveDebateFolder, roomError } from './paths.mjs';
@@ -8,6 +8,10 @@ import { readJson, writeFileAtomic, writeJsonAtomic } from './store.mjs';
 import { TRACKERS } from './trackers.mjs';
 
 export const MAX_NOTES = 20_000;
+// The assistant at the top of the Desk. It has a chat and notes like a path, but it is not one: it is never listed, cannot
+// change, and only Claude answers there.
+export const EXECUTIVE = 'executive';
+const EXECUTIVE_CHAT = Object.freeze({ id: EXECUTIVE, name: 'Executive', kind: EXECUTIVE, parent: null, looks: [], agents: ['claude'], repo: null, tracker: null, archived: false });
 const MAX_NAME = 40;
 const MAX_LOOKS = 8;
 const PATH_ID = /^[a-z0-9-]{1,40}-[0-9a-f]{6}$/;
@@ -15,6 +19,20 @@ const PATH_ID = /^[a-z0-9-]{1,40}-[0-9a-f]{6}$/;
 const slug = name => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40).replace(/^-|-$/g, '') || 'path';
 const hex = bytes => randomBytes(bytes).toString('hex');
 const versionOf = text => createHash('sha256').update(text).digest('hex').slice(0, 12);
+
+// "Work / Tasks"
+export function fullName(path, all) {
+  const parent = path.parent && all.find(p => p.id === path.parent);
+  return parent ? `${parent.name} / ${path.name}` : path.name;
+}
+
+// The one path someone means by its id, name or full name; undefined when there is none, or more than one.
+export function pathNamed(paths, said, all = paths) {
+  const plain = text => String(text).toLowerCase().replace(/\s*\/\s*/g, '/').trim();
+  const wanted = plain(said);
+  const fits = paths.filter(p => [p.id, plain(p.name), plain(fullName(p, all))].includes(wanted));
+  return fits.length === 1 ? fits[0] : undefined;
+}
 
 function cleanName(value) {
   const name = typeof value === 'string' ? value.trim() : '';
@@ -30,6 +48,7 @@ export class Brain {
   }
 
   file(id, name = '') {
+    if (id === EXECUTIVE) return join(this.settings.brainRoot, EXECUTIVE, name);
     if (typeof id !== 'string' || !PATH_ID.test(id)) throw roomError('PATH_UNKNOWN', String(id));
     return join(this.settings.brainRoot, 'paths', id, name);
   }
@@ -53,6 +72,7 @@ export class Brain {
 
   // all: a list the caller already has, so one request reads the files once.
   get(id, all = this.list()) {
+    if (id === EXECUTIVE) return EXECUTIVE_CHAT;
     this.file(id);
     const path = all.find(p => p.id === id);
     if (!path) throw roomError('PATH_UNKNOWN', id);
@@ -60,7 +80,7 @@ export class Brain {
   }
 
   known(id) {
-    if (!existsSync(this.file(id, 'path.json'))) throw roomError('PATH_UNKNOWN', id);
+    if (id !== EXECUTIVE && !existsSync(this.file(id, 'path.json'))) throw roomError('PATH_UNKNOWN', id);
   }
 
   create({ name, parent = null, looks = [], kind = 'path' } = {}) {
@@ -80,6 +100,7 @@ export class Brain {
 
   // Only the fields named here can change; the rest of `change` is ignored.
   update(id, change = {}) {
+    if (id === EXECUTIVE) throw roomError('PATH_FIXED', 'The Executive cannot be changed.');
     const all = this.list();
     const path = this.get(id, all);
     const next = { ...readJson(this.file(id, 'path.json')) };
@@ -103,6 +124,7 @@ export class Brain {
   }
 
   remove(id) {
+    if (id === EXECUTIVE) throw roomError('PATH_FIXED', 'The Executive cannot be deleted.');
     const path = this.get(id);
     const others = this.list().filter(p => p.id !== id);
     if (!path.archived) throw roomError('PATH_NOT_ARCHIVED', 'Archive this path before deleting it.');
@@ -141,7 +163,9 @@ export class Brain {
   }
 
   // What a path reads besides itself: its own sub paths and the paths it looks at. Their own looks do not come along.
+  // The Executive reads every path that allows Claude.
   sources(id, all = this.list()) {
+    if (id === EXECUTIVE) return all.filter(p => !p.archived && p.agents.includes('claude'));
     const path = this.get(id, all);
     return all.filter(p => !p.archived && (p.parent === id || path.looks.includes(p.id)));
   }
@@ -227,6 +251,7 @@ export class Brain {
   // The line break comes first, so a line cut off by a crash never swallows the next one.
   addLine(id, value) {
     this.known(id);
+    if (id === EXECUTIVE) mkdirSync(this.file(id), { recursive: true });
     appendFileSync(this.file(id, 'chat.jsonl'), `\n${JSON.stringify(value)}`, 'utf8');
   }
 
