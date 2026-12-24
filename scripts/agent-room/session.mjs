@@ -26,6 +26,7 @@ import { rolesForWay } from './way.mjs';
 import { MAX_WRONG, newCode, phoneChoices } from './phone.mjs';
 import { capturePreview, findBrowser, liveScreen, validatePreview } from './preview.mjs';
 import { appendJsonLine, readJson, readJsonLines, writeJsonAtomic } from './store.mjs';
+import { addTrouble, dropTroubles, settleTroubles, TURN_KINDS } from './trouble.mjs';
 
 export const TERMINAL = new Set(['done', 'rejected', 'stopped']);
 
@@ -519,7 +520,9 @@ export class RoomSession {
       try {
         await this.step();
       } catch (error) {
-        if (this.state.stage !== 'stopped') this.pauseWith(`Room error: ${error.message}`);
+        if (this.state.stage === 'stopped') continue;
+        addTrouble(this.state, { kind: 'room', why: error.message });
+        this.pauseWith(`Room error: ${error.message}`);
       }
     }
   }
@@ -603,6 +606,7 @@ export class RoomSession {
   // task: the plan task this turn works on, so the skills the agent opens are recorded on it, and the conversation it can go on with.
   // resume: { id, prompt } goes on with an earlier conversation; when that fails, the retry is a new one with the whole prompt.
   async turn(agent, mode, prompt, activity, to = [], { cwd = this.state.projectDir, side = false, task = null, resume = null, ask } = {}) {
+    let lost = null;
     for (let attempt = 1; attempt <= 2; attempt++) {
       if (this.state.stage === 'stopped') return null;
       const hit = sessionLimitHit(this.state);
@@ -656,16 +660,25 @@ export class RoomSession {
       if (result.ok) {
         if (this.state.rateRetries) this.state.rateRetries = 0;
         this.limited[agent] = 0;
+        settleTroubles(this.state, task?.id ?? null, TURN_KINDS);
+        if (!side) settleTroubles(this.state, null, TURN_KINDS);
         this.say(agent, result.text, { to: typeof to === 'function' ? to(result.text) : to, usage: record.usage, task: task?.id, ask });
         return result.text;
       }
       const why = result.timedOut ? 'timed out' : result.error ?? (result.code === 0 ? 'returned no text' : `exited with code ${result.code}`);
+      lost = { why, slow: result.timedOut };
       const detail = result.stderr ? ` ${result.stderr.slice(-300)}` : '';
       this.say('room', `${AGENT_NAMES[agent]} turn failed (${why}).${detail}${attempt === 1 ? ' Retrying once.' : ''}`, { task: task?.id });
     }
-    if (side) return null;
-    this.pauseWith(`${AGENT_NAMES[agent]} failed twice.`);
+    this.turnLost(agent, side, task, { kind: lost.slow ? 'timeout' : 'turn', why: `The turn failed twice (${lost.why}).` });
+    if (!side) this.pauseWith(`${AGENT_NAMES[agent]} failed twice.`);
     return null;
+  }
+
+  // A side turn just fails: whoever started it reads task.ended and notes the refused try.
+  turnLost(agent, side, task, trouble) {
+    if (!side) addTrouble(this.state, { ...trouble, task: task?.id, agent });
+    else if (task) task.ended = trouble;
   }
 
   blockedTurn(agent, { command, why }, side, durationMs, usage, task) {
@@ -673,7 +686,7 @@ export class RoomSession {
     this.countTurn(agent, durationMs, usage);
     this.say('room', `Stopped ${AGENT_NAMES[agent]}'s turn: it ran \`${command.slice(0, 300)}\`, which ${why}.`);
     // A side turn just fails, and its AI is told why; the main turn pauses so the owner decides.
-    if (side && task) task.blocked = `the room stopped the turn because it ran \`${command.slice(0, 300)}\`, which ${why}. Do the work without that command.`;
+    this.turnLost(agent, side, task, { kind: 'guard', why: `the room stopped the turn because it ran \`${command.slice(0, 300)}\`, which ${why}.${side ? ' Do the work without that command.' : ''}` });
     if (!side) this.pauseWith(`${AGENT_NAMES[agent]} tried a command the room does not allow (it ${why}). Retry runs the step again; Stop ends the session.`, { kind: 'guard', agent });
     return null;
   }
@@ -691,6 +704,7 @@ export class RoomSession {
   limitedTurn(agent, { retryAt }, side, task) {
     if (!side) this.setActive(null);
     const name = AGENT_NAMES[agent];
+    if (!task?.race) addTrouble(this.state, { kind: 'limit', task: task?.id, agent, why: `${name} is at its limit until ${clock(retryAt)}.` });
     // An AI at its limit rests, and the pool gives its parts to another or waits. shortcut: a race attempt just counts as failed; its rivals go on.
     if (side) {
       if (!task?.race) (this.state.resting ??= {})[agent] = retryAt;
@@ -756,6 +770,7 @@ export class RoomSession {
     parsed = this.parseWith(text, validate);
     if (parsed.ok) return parsed.value;
     if (options.side) return null;
+    addTrouble(this.state, { kind: 'turn', task: options.task?.id, agent, why: `Its answer could not be read, twice: ${parsed.error}` });
     this.pauseWith(`${AGENT_NAMES[agent]} returned invalid JSON twice: ${parsed.error}`);
     return null;
   }
@@ -818,9 +833,11 @@ export class RoomSession {
       if (baseline === null) return;
       state.baseline = baseline;
       if (!baseline.ok) {
+        addTrouble(state, { kind: 'baseline', why: 'The checks already fail before any change.', run: baseline.run });
         this.pauseWith(`Checks already fail before any change (exit ${baseline.code ?? 'none'}). Fix them, then retry, or start a Feature session.`, { kind: 'baseline' });
         return;
       }
+      settleTroubles(state, null, ['baseline']);
       this.say('room', 'Checks pass before any change; the refactor must keep them green.');
     }
     if (state.team) return runPool(this);
@@ -852,7 +869,8 @@ export class RoomSession {
       const message = `task-${task.id}: ${task.title}`;
       // Codex and agy can run git commit themselves; their commits count as the task's changes.
       const hash = commitAll(dir, message) ?? (headCommit(dir) !== before ? headCommit(dir) : null);
-      if (!hash) return this.taskFailed(task, 'no changes were made');
+      if (!hash) return this.taskFailed(task, 'no changes were made', { kind: 'empty' });
+      settleTroubles(state, task.id, ['empty']);
       task.commit = hash;
       this.say('room', `Committed ${hash} "${message}".`);
       if (check) {
@@ -865,13 +883,14 @@ export class RoomSession {
           if (result.ok) {
             resetTo(dir, before);
             task.commit = null;
-            return this.taskFailed(task, 'the checks already pass, so the new test does not reproduce the bug. Add a test that fails until the bug is fixed, and do not fix it yet.');
+            return this.taskFailed(task, 'the checks already pass, so the new test does not reproduce the bug. Add a test that fails until the bug is fixed, and do not fix it yet.', { kind: 'checks', run: result.run, commit: hash });
           }
           this.say('room', `Checks fail as expected (exit ${result.code ?? 'none'}): the new test reproduces the bug.`);
         } else {
           this.say('room', result.ok ? `Checks passed (${Math.round(result.ms / 1000)}s).` : `Checks failed (exit ${result.code ?? 'none'}): ${last.slice(0, 300)}`);
-          if (!result.ok) return this.taskFailed(task, `the checks failed (${check}):\n${result.output.slice(-3000)}`);
+          if (!result.ok) return this.taskFailed(task, `the checks failed (${check}):\n${result.output.slice(-3000)}`, { kind: 'checks', run: result.run });
         }
+        settleTroubles(state, task.id, ['checks']);
       }
       if (!(await this.measure(task))) return;
       if (!this.reviewPasses(task).length) {
@@ -889,7 +908,7 @@ export class RoomSession {
       this.save();
       return;
     }
-    return this.taskFailed(task, review.notes);
+    return this.taskFailed(task, review.notes, { kind: 'review' });
   }
 
   // A task's review passes, in order: the code review (with a reviewer), then security and design when their sets are on.
@@ -993,8 +1012,8 @@ export class RoomSession {
     const started = new Date().toISOString();
     const { log, ...result } = await runCheck(dir, command, { timeoutMs: this.settings.timeouts?.check ?? 900_000, signal: controller.signal });
     this.controllers.delete(controller);
-    this.recordCheck(label, command, started, result, log);
-    return this.state.stage === 'stopped' ? null : result;
+    const run = this.recordCheck(label, command, started, result, log);
+    return this.state.stage === 'stopped' ? null : { ...result, run };
   }
 
   recordCheck(label, command, at, { ok, code, ms }, log) {
@@ -1004,6 +1023,7 @@ export class RoomSession {
     writeFileSync(join(this.dir, 'checks', `${n}.log`), log, 'utf8');
     runs.push({ n, at, label, command, ok, code, ms, chars: log.length });
     this.save();
+    return n;
   }
 
   // The lint and coverage commands after a task's checks passed: recorded on the task, told in the room, never blocking it.
@@ -1112,7 +1132,9 @@ export class RoomSession {
     if (survivors.length === 0) {
       const why = attempts.map(a => `${AGENT_NAMES[a.agent]}: ${a.why}`).join('; ');
       const failedCheck = attempts.find(a => a.check)?.check;
-      return this.taskFailed(task, `no attempt passed (${why}).${failedCheck ? `\n${failedCheck.output.slice(-2000)}` : ''}`);
+      const last = attempts.find(a => a.check) ?? attempts[0];
+      const kind = failedCheck ? 'checks' : attempts.some(a => a.why === 'no changes were made') ? 'empty' : 'turn';
+      return this.taskFailed(task, `no attempt passed (${why}).${failedCheck ? `\n${failedCheck.output.slice(-2000)}` : ''}`, { kind, run: failedCheck?.run, commit: last.commit, base });
     }
     let winner = survivors[0];
     if (survivors.length > 1) {
@@ -1130,7 +1152,7 @@ export class RoomSession {
     if (task.status === 'done') return;
     const review = await this.runReviews(task);
     if (!review) return;
-    if (!review.ok) return this.taskFailed(task, review.notes);
+    if (!review.ok) return this.taskFailed(task, review.notes, { kind: 'review' });
     task.status = 'done';
     this.save();
   }
@@ -1166,7 +1188,10 @@ export class RoomSession {
     delete this.state.raceTask;
   }
 
-  noteFailure(task, reason) {
+  // The one place for a refused try. commit and base: the work that was refused and where the task began.
+  noteFailure(task, reason, { kind, run, files, commit = kind === 'empty' ? null : task.commit, base = task.before }) {
+    const why = kind === 'checks' ? String(reason).split('\n')[0].replace(/:$/, '') : reason; // the output is in the run's own log
+    addTrouble(this.state, { kind, task: task.id, agent: task.assignee, why, run, files, commit, base: commit ? base : null });
     task.attempts += 1;
     task.passed = [];
     task.notes = reason;
@@ -1174,8 +1199,8 @@ export class RoomSession {
     this.say('room', `Task ${task.id} attempt ${task.attempts} not accepted: ${reason}`, { task: task.id });
   }
 
-  async taskFailed(task, reason) {
-    this.noteFailure(task, reason);
+  async taskFailed(task, reason, trouble) {
+    this.noteFailure(task, reason, trouble);
     // The loop guard stops another round (a retry or a reassignment), never a skip: a task going in circles waits for the owner.
     const skipping = task.attempts >= 2 && task.reassigned;
     const overRounds = !skipping && (task.rounds ?? 0) >= (this.state.limits?.rounds ?? Infinity) + (task.extraRounds ?? 0);
@@ -1200,6 +1225,7 @@ export class RoomSession {
     }
     if (task.reassigned) {
       task.status = 'skipped';
+      addTrouble(this.state, { kind: 'skipped', task: task.id, agent: task.assignee, why: 'It also failed after another AI took it over, so it was skipped.' });
       this.say('room', `Task ${task.id} skipped: it also failed after reassignment.`);
       this.save();
       return;
@@ -1224,6 +1250,7 @@ export class RoomSession {
     delete task.pendingReassign;
     if (decision.action === 'skip') {
       task.status = 'skipped';
+      addTrouble(this.state, { kind: 'skipped', task: task.id, agent: task.assignee, why: `It failed ${task.attempts} times and ${AGENT_NAMES[roles.orchestrator]} chose to skip it.` });
       this.say('room', `Task ${task.id} skipped by the orchestrator.`);
     } else {
       this.say('room', `Task ${task.id} reassigned from ${AGENT_NAMES[task.assignee]} to ${AGENT_NAMES[decision.to]}.`);
@@ -1380,6 +1407,7 @@ export class RoomSession {
       this.keepNotes(decision, memory);
       this.say('room', `Owner ${decision === 'accept' ? 'accepted' : 'rejected'} the result.`);
     }
+    if (decision === 'reject') addTrouble(state, { kind: 'owner', why: 'You rejected the result.' });
     this.save();
     return this.kick();
   }
@@ -1457,6 +1485,7 @@ export class RoomSession {
     if (to !== 'task') {
       state.stage = to;
       for (const question of state.questions ?? []) question.closed = true; // the numbers of the parts may change
+      dropTroubles(state, null);
       label = to === 'roles' ? 'the roles' : 'the plan';
     } else {
       const { tasks } = state.plan;
@@ -1470,9 +1499,10 @@ export class RoomSession {
         if (start) resetTo(dir, start);
       }
       for (const t of again) {
-        for (const key of ['commit', 'check', 'lint', 'coverage', 'before', 'raced', 'failures', 'keptGoing', 'extraRounds', 'skillsRead', 'pendingReassign', 'landed', 'tried', 'strays', 'refresh', 'look', 'files', 'mid', 'asked', 'told']) delete t[key];
+        for (const key of ['commit', 'check', 'lint', 'coverage', 'before', 'raced', 'failures', 'keptGoing', 'extraRounds', 'skillsRead', 'pendingReassign', 'landed', 'tried', 'strays', 'refresh', 'look', 'files', 'mid', 'asked', 'told', 'ended']) delete t[key];
         Object.assign(t, { status: 'pending', attempts: 0, rounds: 0, notes: '', passed: [], reassigned: false });
       }
+      dropTroubles(state, again.map(t => t.id));
       state.stage = 'build';
       label = `task ${id}${again.length > 1 ? ` (and the ${again.length - 1} after it)` : ''}`;
     }

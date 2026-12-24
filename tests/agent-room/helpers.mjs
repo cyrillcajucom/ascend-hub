@@ -39,7 +39,7 @@ export function fakeRunTurn(respond, calls = []) {
       writeFileSync(join(cwd, file), content);
     }
     const ok = reply.ok ?? !reply.aborted;
-    return { ok, text: reply.text ?? '', stderr: '', error: null, code: ok ? 0 : 1, timedOut: false, aborted: Boolean(reply.aborted), durationMs: 1 };
+    return { ok, text: reply.text ?? '', stderr: '', error: null, code: ok ? 0 : 1, timedOut: Boolean(reply.timedOut), aborted: Boolean(reply.aborted), durationMs: 1 };
   };
 }
 

@@ -10,6 +10,7 @@ import { AGENT_NAMES } from './prompts.mjs';
 import { openQuestion, raise, readAsk, settleQuestion } from './questions.mjs';
 import { NEAR_FULL } from './quota.mjs';
 import { installSkills } from './skills.mjs';
+import { addTrouble, settleTroubles } from './trouble.mjs';
 
 const TRIES = 2; // failed tries before another AI takes a part over, and before the owner is asked
 const MAX_TALKS = 5; // messages in one round that ask for something instead of finishing it
@@ -71,11 +72,14 @@ export async function runPool(session) {
     if (task.status === 'running') task.status = 'pending';
     try {
       if (end.error) throw end.error;
-      if (end.fail) await failed(session, task, end.fail);
+      if (end.fail) await failed(session, task, end.fail, end);
       else if (end.ok && session.canRun()) await land(session, task);
     } catch (error) {
       // Never thrown on: the other parts are still at work.
-      if (session.canRun()) session.pauseWith(`Room error in task ${task.id}: ${error.message}`, { task: task.id });
+      if (session.canRun()) {
+        addTrouble(state, { kind: 'room', task: task.id, why: error.message });
+        session.pauseWith(`Room error in task ${task.id}: ${error.message}`, { task: task.id });
+      }
     }
     session.save();
   }
@@ -175,9 +179,10 @@ async function secondLook(session, task, copy, head) {
     if (!verdict) continue;
     if (verdict.verdict !== 'ok') {
       task.look = { agent, ok: false, notes: verdict.notes };
-      return { fail: `${AGENT_NAMES[agent]} looked at it and found: ${verdict.notes || 'changes are needed'}` };
+      return { fail: `${AGENT_NAMES[agent]} looked at it and found: ${verdict.notes || 'changes are needed'}`, kind: 'look', commit: head, base: copy.base };
     }
     task.look = { agent, ok: true, notes: verdict.notes, head };
+    settleTroubles(state, task.id, ['look']);
     session.save();
     return { ok: true };
   }
@@ -194,6 +199,7 @@ async function work(session, task) {
     const ended = await build(session, task, copy);
     if (ended) return ended;
   }
+  settleTroubles(state, task.id, ['strays', 'empty']);
   if (!session.canRun()) return HELD;
   const head = headCommit(copy.dir);
   if (state.check && task.checked !== head) {
@@ -201,7 +207,8 @@ async function work(session, task) {
     if (result === null || session.dropping) return HELD;
     rollback(copy.dir); // what the checks left behind is nobody's work
     task.check = result;
-    if (!result.ok) return { fail: `the checks failed (${state.check}):\n${result.output.slice(-3000)}` };
+    if (!result.ok) return { fail: `the checks failed (${state.check}):\n${result.output.slice(-3000)}`, kind: 'checks', run: result.run, commit: head, base: copy.base };
+    settleTroubles(state, task.id, ['checks']);
     task.checked = head;
     session.say('room', `Task ${task.id}: checks passed in its own copy (${Math.round(result.ms / 1000)}s).`, { task: task.id });
     session.save();
@@ -238,12 +245,13 @@ async function build(session, task, copy) {
     }
     const extra = { task, unfinished: changedFiles(copy.dir, copy.base).length > 0 };
     const resume = task.conversation?.agent === agent ? { id: task.conversation.id, prompt: session.prompt('build', agent, { ...extra, goOn: true }) } : null;
+    delete task.ended;
     const text = await session.turn(agent, 'edit', session.prompt('build', agent, extra), 'editing', [state.roles.reviewer ?? state.roles.orchestrator],
       { cwd: copy.dir, side: true, task, resume });
-    const { blocked } = task;
-    delete task.blocked;
+    const { ended } = task;
+    delete task.ended;
     if (text === null) {
-      if (session.canRun() && !session.resting(agent)) return { fail: blocked ?? 'the turn failed' };
+      if (session.canRun() && !session.resting(agent)) return { fail: ended?.why ?? 'the turn failed', kind: ended?.kind ?? 'turn' };
       task.rounds -= 1;
       return HELD;
     }
@@ -254,14 +262,16 @@ async function build(session, task, copy) {
   }
   const strays = task.owns ? outside(changedFiles(copy.dir, copy.base), task.owns) : [];
   if (strays.length && !task.strays) {
+    addTrouble(state, { kind: 'strays', task: task.id, agent, why: `It changed files outside its part: ${listed(strays)}.`, files: strays });
     sendBack(session, task, strays);
     return HELD;
   }
   commitAll(copy.dir, messageOf(task));
   if (strays.length) {
+    addTrouble(state, { kind: 'strays', task: task.id, agent, why: `It changed files outside its part again: ${listed(strays)}.`, files: strays });
     return hold(task, 'strays', `${AGENT_NAMES[agent]} changed files outside task ${task.id} (${task.title}) again: ${listed(strays)}.`, { files: strays });
   }
-  if (!changedFiles(copy.dir, copy.base).length) return { fail: 'no changes were made' };
+  if (!changedFiles(copy.dir, copy.base).length) return { fail: 'no changes were made', kind: 'empty' };
   task.status = 'built';
   session.save();
   return null;
@@ -280,9 +290,9 @@ function sendBack(session, task, files) {
 }
 
 // A failed try. After two, another coder takes the part with the notes and the unfinished work; after two more, the owner is asked.
-async function failed(session, task, reason) {
+async function failed(session, task, reason, trouble) {
   task.status = 'pending';
-  session.noteFailure(task, reason);
+  session.noteFailure(task, reason, trouble);
   if (task.attempts < TRIES) return;
   const others = session.state.roles.coders.filter(c => c !== task.assignee);
   const next = task.tried ? null : withRoom(session, others)[0] ?? others[0];
@@ -338,19 +348,21 @@ async function land(session, task) {
   const undo = () => takeBack(session);
   task.landing = before;
   session.save();
-  const refuse = reason => {
+  const refuse = (reason, trouble) => {
+    const commit = task.commit ?? headCommit(dir);
     undo();
     task.refresh = true;
-    return failed(session, task, reason);
+    return failed(session, task, reason, { commit, base: before, ...trouble });
   };
   const merged = squashMerge(projectDir, branch, messageOf(task), { keepConflict: true });
   if (merged.conflict) {
     const solved = await arbitrate(session, task, merged.conflict, before);
     if (!solved) return undo();
-    if (!solved.commit) return refuse(`its changes conflict with work merged before it (${merged.conflict.join(', ')}) and ${solved.why}. Redo it on top of the current code.`);
+    if (!solved.commit) return refuse(`its changes conflict with work merged before it (${merged.conflict.join(', ')}) and ${solved.why}. Redo it on top of the current code.`, { kind: 'conflict', files: merged.conflict });
     merged.commit = solved.commit;
   }
-  if (!merged.commit) return refuse('nothing was left to merge');
+  if (!merged.commit) return refuse('nothing was left to merge', { kind: 'empty', commit: null });
+  settleTroubles(state, task.id, ['conflict']);
   task.commit = merged.commit;
   session.say('room', `Merged task ${task.id} as ${task.commit} "${messageOf(task)}".`, { task: task.id });
   takeDependencies(dir, projectDir);
@@ -358,13 +370,13 @@ async function land(session, task) {
     const result = await session.runChecks(projectDir, `task ${task.id} after merging`);
     if (result === null || session.dropping) return undo();
     task.check = result;
-    if (!result.ok) return refuse(`the checks failed after merging (${state.check}):\n${result.output.slice(-3000)}`);
+    if (!result.ok) return refuse(`the checks failed after merging (${state.check}):\n${result.output.slice(-3000)}`, { kind: 'checks', run: result.run });
     session.say('room', `Checks passed after merging task ${task.id} (${Math.round(result.ms / 1000)}s).`, { task: task.id });
   }
   if (!(await session.measure(task))) return undo();
   const review = await session.runReviews(task);
   if (!review) return undo();
-  if (!review.ok) return refuse(review.notes);
+  if (!review.ok) return refuse(review.notes, { kind: 'review' });
   state.landed = (state.landed ?? 0) + 1;
   delete task.landing;
   Object.assign(task, { status: 'done', before, landed: state.landed, files: commitFiles(projectDir, before) });

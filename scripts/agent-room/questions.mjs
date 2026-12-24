@@ -91,7 +91,7 @@ async function askPart(session, task, question) {
     const work = session.turn(agent, 'read', session.prompt('answer', agent, { task, target, question: question.question }), `answering task ${task.id}`, [task.assignee],
       { cwd: copy ?? state.projectDir, side: true, task, ask: question.n });
     const text = await (copy ? session.visit(target.id, work) : work);
-    delete task.blocked;
+    delete task.ended;
     if (text?.trim()) {
       take(question, text.trim().slice(0, MAX_ANSWER), agent);
       session.save();
