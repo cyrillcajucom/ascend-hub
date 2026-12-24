@@ -90,6 +90,15 @@ test('what an AI asks for is read in one shape per action', () => {
   ]);
 });
 
+test('a reminder whose weekday and date disagree is refused', () => {
+  const remind = more => parseReply(json({ actions: [{ type: 'remind', text: 'send the slides', at: '2027-01-01T10:00', ...more }] }), TASKS).actions[0];
+  assert.deepEqual([remind({ day: 'Fri' }).state, remind({ day: 'friday' }).state, remind({}).state], ['done', 'done', 'done']);
+  const wrong = remind({ day: 'Thursday' });
+  assert.equal(wrong.state, 'refused');
+  assert.equal(wrong.why, 'It said Thursday, but 1 January 2027 is a Friday. Type the reminder again with its date.');
+  assert.match(deskPrompt({ ...base, now: new Date(2026, 11, 24, 9) }), /"day": "Fri", "at": "2026-12-25T14:00"/);
+});
+
 test('the example shows every kind of action this path knows, and no other', () => {
   const example = path => { const prompt = deskPrompt({ ...base, path: { ...TASKS, ...path } }); return JSON.parse(/```json\n([\s\S]*?)\n```/.exec(prompt)[1]).actions.map(a => a.type); };
   assert.deepEqual(example({}), ['done', 'task', 'remind', 'note', 'new-path']);

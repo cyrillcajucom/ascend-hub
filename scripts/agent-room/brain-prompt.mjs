@@ -76,13 +76,14 @@ const LOG_VALUES = {
 // desk: only for the Executive, whose actions say which path they are for.
 function actionsHelp(path, now, desk) {
   const at = desk ? { path: 'its id' } : {};
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
   const its = desk ? 'a path\'s' : 'this path\'s';
   const logs = desk ? desk.trackers.map(t => LOG_VALUES[t]) : [LOG_VALUES[path.tracker]].filter(Boolean);
   const known = [
     ['done', { task: 4, ...at }, `done: crosses off an open task of ${desk ? 'a' : 'this'} path, by its number in the list.`],
     ['task', { text: 'what to do', ...at }, `task: adds a task to ${its} list, at most ${MAX_NOTE} characters.`],
     path.repo && ['bug', { text: 'what is broken' }, 'bug: the same for a bug in the project.'],
-    ['remind', { text: 'what about', at: `${isoDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1))}T14:00`, repeat: 'once' }, 'remind: Hub tells the owner at that local time. repeat is once, daily, weekdays or weekly.'],
+    ['remind', { text: 'what about', day: weekday(tomorrow), at: `${isoDay(tomorrow)}T14:00`, repeat: 'once' }, 'remind: Hub tells the owner at that local time. Copy the day and its date from the two weeks above. repeat is once, daily, weekdays or weekly.'],
     ...logs.map(log => ['log', { values: log.values, ...at }, log.says]),
     ['note', { text: 'one fact on one line' }, `note: keeps one fact worth remembering in ${desk ? 'your own' : 'this path\'s'} notes, at most ${MAX_NOTE} characters. Use it for lasting facts such as dates, names, decisions and preferences. Do not repeat what the notes already say.`],
     ['new-path', { name: 'Short name' }, 'new-path: suggests a new path. The owner decides.'],
@@ -136,8 +137,9 @@ export function briefPrompt({ kind, facts, hidden, now = new Date() }) {
 const pad = n => String(n).padStart(2, '0');
 const isoDay = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 // Small models get "a week from Thursday" wrong when they have to count.
+const weekday = (d, length = 'short') => d.toLocaleDateString('en-GB', { weekday: length });
 const calendar = now => Array.from({ length: 14 }, (_, i) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + i))
-  .map(d => `${d.toLocaleDateString('en-GB', { weekday: 'short' })} ${isoDay(d)}`).join(', ');
+  .map(d => `${weekday(d)} ${isoDay(d)}`).join(', ');
 
 export function deskPrompt({ path, parentName, notes, hidden, facts, sources, chat, question, agent, desk, mayAskStronger = false, now = new Date() }) {
   const name = parentName ? `${parentName} / ${path.name}` : path.name;
@@ -222,7 +224,11 @@ function readOwnAction(value, { n, type, text }, refuse) {
     if (text.length > MAX_NOTE) return refuse(`A ${type === 'remind' ? 'reminder' : type} is at most ${MAX_NOTE} characters.`);
     if (type !== 'remind') return { n, type, text, state: 'done' };
     const at = localTime(value.at);
-    return at ? { n, type, text, state: 'done', at: at.toISOString(), repeat: value.repeat ?? 'once' } : refuse('It gave no time Hub can read.');
+    if (!at) return refuse('It gave no time Hub can read.');
+    // An AI sometimes counts to a wrong date. Naming the weekday too lets Hub see it.
+    const [said] = /^(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*/i.exec(oneLine(value.day)) ?? [];
+    if (said && !weekday(at, 'long').toLowerCase().startsWith(said.slice(0, 3).toLowerCase())) return refuse(`It said ${said}, but ${at.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })} is a ${weekday(at, 'long')}. Type the reminder again with its date.`);
+    return { n, type, text, state: 'done', at: at.toISOString(), repeat: value.repeat ?? 'once' };
   }
   if (type === 'new-path') {
     return !text || text.length > MAX_PATH_NAME ? refuse(`A path name is 1 to ${MAX_PATH_NAME} characters.`) : { n, type, text, state: 'waiting' };
