@@ -125,6 +125,10 @@ The page has three columns: past sessions on the left, the 3D room and the chat 
   - **Before you approve,** the plan shows which parts run together, roughly how long it takes and how many tokens it uses (from your own finished builds), and how much room each AI has left.
   - **What a team cannot do:** an AI cannot be interrupted in the middle of a turn, so your note or an answer reaches it with its next turn. A team uses more of your plans than one AI and is not always faster; work whose steps depend on each other is better done by one. Bug fixes and sessions with several repos have no team.
   - When a merge conflicts all the same, the part's coder gets one turn to resolve the conflict markers in place. If markers remain, the merge is undone and the part is redone on top of the merged work.
+- **What went wrong:** when a build pauses, is stopped or is rejected, a card names the step that broke, with the lines from the checks that prove it and the files behind it. The step comes from Hub's own records. Below it, a small model may add a likely cause and a hint; that part is a guess and is marked as one. You can change the hint and press **Retry with this hint**, or **Start again with this hint** when the session has ended.
+- **Keep as a test case:** the same card can save the files the step started from, the change that failed and what the checks said, in `.sites-runtime/agent-room/cases/`. It stays on this PC. Hub does not run these cases by itself yet.
+- **Docs follow the build:** after the last task Hub compares the project's docs with the code: names that are gone, and commands whose script or file is gone. Only when something is wrong, or a new project has no README, one AI gets one turn to correct those docs, in a commit of its own that you can look at before you approve. Hub undoes anything else that turn changes. `AGENTS.md`, `CLAUDE.md` and `GEMINI.md` are reported and never changed; changelogs and files with a date in their name are left alone.
+- **Project pages:** every result you approve updates one page about the project (see [Project pages](#project-pages)).
 - **Attachments and references:** paste a screenshot into the prompt box, or use the **+** button at its bottom left for PNG, JPEG, GIF, WebP, PDF, Markdown or text files (at most 5, 8 MB each, 12 MB in all). In a repo session, `@path/to/file` points the agents at a committed file and `@diff` hands them your checkout's uncommitted changes. Everything lands in the session folder's `.ascend/attachments/` (never committed) and every prompt lists it, so the agents read it themselves. A PDF's text is extracted beside it with `pdftotext` or Python's `pypdf` when either is installed, so agents that cannot open PDFs can read it too. Debates take no attachments.
 - **Start from a GitHub issue:** in a repo session, put an issue number or link in *GitHub issue*. The room reads it (and its last five comments) with `gh` and adds it to the task, marked as text written by others, not instructions. The prompt box may then stay empty.
 - **Review a pull request:** with *Review only* and a *Pull request* number, every agent reviews the PR's diff (`gh pr diff`, the first 12,000 characters per prompt) and Codex writes the verdict. **Post to PR** then adds the verdict to the PR as a comment-only review, after you confirm. Nothing is posted by itself, and it posts once.
@@ -275,7 +279,11 @@ Open **Desk** on the home page or in the Agent Room. It starts with the Executiv
 6. **Project folder**: a folder the AIs may read when they answer in that path.
 7. **Show map**: every path, what belongs where, and what looks at what.
 
+A path with a project folder also links to that project's page (see [Project pages](#project-pages)).
+
 **Which AI answers.** Leave the choice on *Auto*: a short, simple question goes to a small model, and a long one, or one that needs other paths or a project folder, to a stronger one. *Quick*, *Normal* and *Hard* choose the strength for one message. If an AI is at its limit, signed out or does not answer, the next allowed one takes over, and the line under the answer says so. Simple questions go to Codex first, then Claude, then Gemini: Gemini starts every MCP server of your Antigravity setup for each answer, so it can take half a minute or more. The `models` setting changes who is asked first. Claude answers without your own plugins, and it can only open files in a path that has a project folder.
+
+**Saved answers.** When you ask a general question again on *Auto*, such as "What does a rebase do?", Hub shows the answer you already got, with its date, and asks no AI. It also finds the question in other words, as long as the main words are the same and it is in English. **Ask again** gets a new answer. Hub never reuses an answer that used your notes, lists or earlier messages, one from a path with a project folder or an archived path, one that depends on the day (prices, news, "latest"), or one older than 30 days. Choose *Quick*, *Normal* or *Hard* to always ask an AI.
 
 **Where it is kept.** Plain files in the brain folder (`D:\ascend-brain` by default), one folder per path: `path.json`, `notes.md`, `chat.jsonl`, `tasks.json` and the tracker's entries, plus `reminders.json` and an `executive` folder. Hub makes them when you first save something, and saves each change to a local git history there. It never uploads that folder. Archived paths can be restored. A deleted path is gone from the Desk, but older versions stay in that local history. If Hub cannot save its last version there first, it deletes nothing and says why.
 
@@ -321,6 +329,18 @@ Anything else goes to the AI, which can do the same things. The line under the a
    - **Result:** read the summary and diff, open **Files produced** to download any added or changed file exactly as committed (or all of them as one zip), tick the memory notes worth keeping, then merge, keep the branch, open a pull request (pushes to `origin` and uses the GitHub CLI `gh`), or reject.
    - **Pull-request review:** read the verdict, then **Post to PR** if it should go on GitHub.
 7. Follow progress in the *Deck* and *Workflow* tabs. **Stop** in the top bar ends the session at any time; committed work stays. A stopped repo session keeps its worktree for inspection until you press **Remove worktrees** in the right column; its branch stays either way.
+
+### Project pages
+
+**Projects** in the left column lists every project the Agent Room knows. **Open** shows its page and **Save as a file** gives you one HTML file to send to somebody. It has no scripts, loads nothing and leaves out the folders of your PC.
+
+- **On the page:** what works now, what was added and removed, what waits on a branch, known problems and the last sessions.
+- **When it changes:** after each result you approve. The AI that led the build says what is new, and Hub keeps a line only when it names a file that this build changed. The result step shows the lines before you approve, and the ones Hub left out.
+- **Checked against the code:** every time you open the page, Hub looks if the files behind each line are still there. A line whose files are all gone moves to *Removed*. Commits you made without Hub are counted, not described.
+- **Yours to correct:** remove a line, mark a problem as **Fixed**, or press **It is merged** when you merged a branch in a way Hub cannot see.
+- **An older project** has an empty page. **Describe this project** lets one AI read the code once and write the first lines.
+
+Hub proves that the files exist, not that a feature works well. Read the lines before you share the page.
 
 > [!TIP]
 > Check the **Limits** bars before a long session. The start form also warns when an agent has used 90% or more of a window.
@@ -430,7 +450,7 @@ The room keeps its sessions, project memory (`memory/<repo>.md`) and last-known 
 | --- | --- |
 | Shelf TVs say *Cannot reach the status feed* | Core is not running or not reachable. `/api/status/shelf` returns `502` when Core is down and `503` when `.env.local` is missing values (restart Hub after editing it). |
 | `/room` says *Room offline* | Start Hub with `npm run serve` or the desktop shortcut, or run `node scripts/agent-room/server.mjs` on its own. |
-| *Not ready: Claude* under the prompt box | That CLI is missing or signed out; run it once in a terminal to check. The other agents work without it. Just after the start the room is still checking them. |
+| *Not ready: Claude* under the prompt box | That CLI is missing or signed out; run it once in a terminal to check. The other agents work without it. Just after the start the room is still checking them. Whether an AI is signed in is checked for free. A real question follows about once a day, and more often while an AI does not answer. |
 | Paused: *changed files outside task N* | A part of a team edited files that belong to another part, twice. **Allow these files** merges them, **Send back** has the part undo them, **Stop** ends the session. |
 | A session paused | Read the reason in the gate panel. **Retry** continues and grants more turns, minutes or one more round; **Reassign** hands the task to another coder. |
 | Paused: *hit a rate limit* | The agent's subscription or provider refused work for now. The turn is not counted, and the room retries by itself at the reset time it knows (or in 10 minutes), up to six times in a row. **Retry** tries at once; **Reassign** moves the task to another coder. |
@@ -482,8 +502,8 @@ desktop/tests/Test-SessionReplacement.ps1
 | --- | --- |
 | `app/` | Pages and API routes: home, `/room`, the status and room proxies, media APIs |
 | `app/desk/` | The Desk: path tree, chat, notes, mix and map |
-| `app/room/` | Agent Room UI: deck, workflow, gates, start form, limits, session history, themes |
-| `scripts/agent-room/` | Agent Room server: sessions, prompts, git work, checks, quota, memory |
+| `app/room/` | Agent Room UI: deck, workflow, gates, start form, projects, limits, session history, themes |
+| `scripts/agent-room/` | Agent Room server: sessions, prompts, git work, checks, docs, project pages, quota, memory |
 | `scripts/status-adapters/` | CLI status wrappers, hooks and reporters |
 | `components/`, `hooks/`, `lib/` | Shared UI components and logic |
 | `desktop/` | Windows launcher, installer and supervisor |
@@ -495,6 +515,8 @@ desktop/tests/Test-SessionReplacement.ps1
 
 - **Answering gates from the phone** (`notify.answer`, off by default) needs no open port: the ntfy app's buttons post to the private reply topic and the room polls it. Every wait gets its own six-character code, which works once and dies with the wait; five wrong codes lock the phone out of that wait. The phone can only approve roles, the plan or the judge's race pick, ask for changes with a note (`revise <code> <note>`), keep a result, and retry or stop a pause. Merging, opening a pull request and rejecting stay on the Hub page. Anyone who learns both topic names could read the codes, so treat the topic names like passwords (or use a self-hosted ntfy server with access control).
 - Hub and the Agent Room listen on `127.0.0.1` only. Room requests need a bearer token, and Hub refuses requests whose host is not loopback, which blocks DNS-rebinding attacks.
+- A saved project page contains the lines you see on it, branch names, file names inside the project and your session titles. Read it before you send it to somebody.
+- Test cases, project pages and session logs stay in `.sites-runtime/` on this PC.
 - Browser code never receives the Shelf read credential, producer credentials or the room token.
 - Repo sessions work in separate git worktrees. The room never edits your checkout, and a merge is fast-forward only.
 - The Desk sends your message, the path's notes and recent chat, and those of the paths it may read, to the company of the AI that answers: OpenAI, Anthropic or Google. The AIs answer read-only, but their tools can technically read other files on this PC, so *AIs allowed* decides what Hub hands over and is not a wall around your disk. Do not put anything there that the company it belongs to would not allow.
