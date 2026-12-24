@@ -62,6 +62,7 @@ export async function runTeam(tasks, build, { look = () => ({ verdict: 'ok' }), 
     }
     if (c.stage === 'answer') return answer(c);
     if (c.stage === 'arbiter') return arbiter(c);
+    if (c.stage === 'docs') return { text: 'ok' };
     if (!c.stage) return guess(c);
     if (c.stage !== 'build') throw new Error(c.stage);
     run.builds.push(c);

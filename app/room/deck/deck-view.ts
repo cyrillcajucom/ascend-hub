@@ -62,7 +62,7 @@ export const BUILD_STEPS: { label: string; stages: string[] }[] = [
   { label: "Roles", stages: ["gate-roles"] },
   { label: "Plan", stages: ["plan", "gate-plan"] },
   { label: "Build", stages: ["build", "gate-race"] },
-  { label: "Finish", stages: ["finish", "gate-result"] },
+  { label: "Finish", stages: ["finish", "docs", "gate-result"] },
   { label: "Done", stages: ["done", "rejected", "stopped"] },
 ];
 export const DEBATE_STEPS: { label: string; stages: string[] }[] = [

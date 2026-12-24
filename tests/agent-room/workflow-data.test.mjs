@@ -21,7 +21,7 @@ async function built() {
 
 test('every stage the session enters is logged once, in order, with its start time', async () => {
   const session = await built();
-  assert.deepEqual(session.state.stageLog.map(s => s.stage), ['plan', 'gate-plan', 'build', 'finish', 'gate-result']);
+  assert.deepEqual(session.state.stageLog.map(s => s.stage), ['plan', 'gate-plan', 'build', 'finish', 'docs', 'gate-result']);
   assert.ok(session.state.stageLog.every(s => !Number.isNaN(Date.parse(s.at))));
 });
 

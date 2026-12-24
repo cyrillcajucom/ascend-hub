@@ -141,7 +141,7 @@ test('a merge that Hub was closed in is taken back and done again', { timeout: 6
   try {
     await session.kick();
     assert.equal(session.state.stage, 'gate-result');
-    assert.deepEqual(stages, ['finish'], 'what was built and looked at counts');
+    assert.deepEqual(stages, ['finish', 'docs'], 'what was built and looked at counts');
     assert.equal(git(projectDir, 'log', '--format=%s').match(/task-2: B/g).length, 1);
   } finally {
     for (const controller of first.session.controllers) controller.abort();

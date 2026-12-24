@@ -274,6 +274,24 @@ export function treeAt(dir, commit) {
     .map(line => { const [meta, path] = line.split('\t'); return [path, Number(meta.trim().split(/\s+/)[3])]; }));
 }
 
+// The text of these files in a commit, read in one go: Map of path to text. shortcut: as latin1, which is enough to look for names in code.
+export function textsAt(dir, commit, paths) {
+  const texts = new Map();
+  if (!paths.length) return texts;
+  const result = spawnSync('git', ['--no-optional-locks', 'cat-file', '--batch', '-z'], { cwd: dir, input: paths.map(p => `${commit}:${p}\0`).join(''), windowsHide: true, maxBuffer: 512 * 1024 * 1024, timeout: 120_000 });
+  if (result.error || result.status !== 0) throw roomError('GIT_FAILED', `git cat-file: ${String(result.stderr ?? result.error?.message ?? '').trim()}`);
+  let at = 0;
+  for (const path of paths) {
+    const end = result.stdout.indexOf(10, at);
+    const [, type, size] = result.stdout.toString('latin1', at, end).split(' ');
+    at = end + 1;
+    if (type !== 'blob') continue; // a submodule, or missing: no text follows
+    texts.set(path, result.stdout.toString('latin1', at, at + Number(size)));
+    at += Number(size) + 1;
+  }
+  return texts;
+}
+
 export const blobAt = (dir, commit, path) => gitBytes(dir, ['show', `${commit}:${path}`]);
 export const archiveAt = (dir, commit) => gitBytes(dir, ['archive', '--format=zip', commit]);
 // A diff that git apply takes, pictures included.

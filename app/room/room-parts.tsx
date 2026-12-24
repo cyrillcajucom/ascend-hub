@@ -829,6 +829,18 @@ function RaceGate({ task, act }: { task: PlanTask; act: Act }) {
   );
 }
 
+// What the room did about docs that this build made wrong, with the lines it leaves to the owner.
+function DocsChecked({ docs }: { docs: SessionView["docs"] }) {
+  if (!docs?.note) return null;
+  return (
+    <div className="agent-room-docs">
+      <p><strong>Docs:</strong> {docs.note}</p>
+      {Boolean(docs.report?.length) && <ul>{docs.report?.map(line => <li key={line}>{line}</li>)}</ul>}
+      {Object.keys(docs.commits ?? {}).length > 0 && <DiffView commit="docs" label="Show what changed in the docs" />}
+    </div>
+  );
+}
+
 // Notes the orchestrator proposes for project memory; only the ticked (and possibly edited) ones are kept.
 function MemoryPicker({ proposal, onChange }: { proposal: string[]; onChange: (notes: string[]) => void }) {
   const [notes, setNotes] = useState(() => proposal.map(text => ({ text, keep: true })));
@@ -937,6 +949,7 @@ function GateBarInner({ session, act }: { session: SessionView; act: Act }) {
         {summary}
         <p>Branch <code>{branch}</code> of <code>{dir}</code>{session.extraRepos?.map(e => <span key={e.id}>, and of <code>{e.dir}</code>{e.finished ? ` (${e.finished === "merge" ? "merged" : e.finished === "pr" ? "pull request opened" : e.finished === "accept" ? "kept" : "deleted"})` : ""}</span>)}.{session.extraRepos?.length ? " Your decision applies to every repo." : ""}</p>
         <DiffView commit="all" label="Show all changes on the branch" />
+        <DocsChecked docs={session.docs} />
         <ProducedFiles sessionId={session.id} />
         <MemoryPicker proposal={proposal} onChange={setMemory} />
         {session.skillProposal && <SkillProposal key={`${session.id}-skill`} proposal={session.skillProposal} />}
@@ -956,6 +969,7 @@ function GateBarInner({ session, act }: { session: SessionView; act: Act }) {
         {summary}
         <p>Work finished in <code>{session.projectDir}</code>. See SUMMARY.md there.</p>
         <DiffView commit="all" label="Show all changes" />
+        <DocsChecked docs={session.docs} />
         <ProducedFiles sessionId={session.id} />
         <MemoryPicker proposal={proposal} onChange={setMemory} />
         {session.skillProposal && <SkillProposal key={`${session.id}-skill`} proposal={session.skillProposal} />}

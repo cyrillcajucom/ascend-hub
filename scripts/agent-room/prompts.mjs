@@ -275,9 +275,13 @@ function stageRules(stage, agent, roles, extra, roleSets = []) {
       return 'You are the orchestrator. All tasks are finished or skipped. Write the project summary in Markdown: what was built, how to run it, and what was skipped. Do not edit files.\n'
         + 'Then add one fenced json block {"memory": ["..."]} with 0 to 5 short notes for future sessions in this project: decisions, gotchas or commands that work. '
         + 'Only include a note if it would change how an agent works here; the owner approves each one.\n'
+        + 'If this work made something in the project\'s own docs wrong, add to the same json block "docs": [{"file": "docs/use.md", "wrong": "one sentence"}]. '
+        + 'Only what you checked in the code; leave it out when nothing is wrong. Another turn corrects them.\n'
         + 'If this session worked out a procedure that would help agents in other projects too, add to the same json block "skill": '
         + '{"name": "short name", "description": "one sentence on when to use it", "body": "the steps in Markdown"}. '
         + 'Leave "skill" out unless it is clearly reusable; the owner decides whether to keep it.';
+    case 'docs':
+      return docsRules(extra);
     case 'opening':
       return [
         `This is a debate between ${count[agents.length]} AI agents: ${everyone}. Answer the owner's question on your own, without seeing the other agents' answers.`,
@@ -305,6 +309,21 @@ function stageRules(stage, agent, roles, extra, roleSets = []) {
   }
 }
 
+function docsRules({ files, stale, noticed, readme, wrong = [], changed }) {
+  return [
+    'You are the orchestrator. The build is finished and checked. Correct what it made wrong in the docs, in place.',
+    stale.length ? `WRONG NOW (found by the room: these names are gone from the code):\n${stale.map(s => `- ${s.file} line ${s.line}: ${s.word}`).join('\n')}` : '',
+    noticed.length ? `NOTICED WHEN THE SUMMARY WAS WRITTEN (look in the code before you change anything):\n${noticed.map(n => `- ${n.file}: ${n.wrong}`).join('\n')}` : '',
+    readme ? 'There is no README.md yet. Write one of at most a page: what this is, how to start it, how to use it, and how to run its checks if it has any.' : '',
+    wrong.length ? `YOUR LAST VERSION NAMES COMMANDS THAT CANNOT WORK, because the script or the file does not exist:\n${wrong.map(w => `- ${w.file} line ${w.line}: ${w.command}`).join('\n')}` : '',
+    `THE FILES THIS SESSION CHANGED:\n${cap(changed.map(f => `- ${f.status} ${f.path}`).join('\n'), 4000)}`,
+    `Change only these files: ${files.join(', ')}. The room puts everything else back.`,
+    "Change as few lines as you can, keep the writer's words and style, and write only what you checked in the code. Every command you name must work.",
+    'Do not run git commit, git checkout or git reset; the room commits for you.',
+    'Reply with one short sentence for each change.',
+  ].filter(Boolean).join('\n');
+}
+
 // Extra rules a session template adds to the plan and build prompts.
 function templateRules(stage, extra) {
   if (extra.template === 'bugfix' && stage === 'plan') {
@@ -323,6 +342,7 @@ export function buildPrompt({ stage, agent, roles, task, planText = '', transcri
   // One already has everything else, the other must not see it.
   if (extra.goOn) return `Room stage: ${stage}\n${goOnRules(extra)}`;
   if (extra.look) return `Room stage: ${stage}\n${lookRules(agent, extra, roleSets)}`;
+  if (extra.goesOn) return `Room stage: ${stage}\n${docsRules(extra)}`; // the same talk that wrote the summary
   if (stage === 'answer') return `Room stage: ${stage}\n${answerRules(agent, extra)}`;
   const mine = rolesOf(agent, roles);
   const fixed = [

@@ -6,11 +6,11 @@ export const AGENT_NAMES: Record<AgentId, string> = { codex: "Codex", claude: "C
 export type Roles = { orchestrator: AgentId; coders: AgentId[]; reviewer: AgentId | null; wear?: Partial<Record<AgentId, string[]>> };
 export const DEFAULT_ROLES: Roles = { orchestrator: "codex", coders: ["claude", "agy"], reviewer: null };
 
-export type Stage = "discuss" | "roles" | "gate-roles" | "plan" | "gate-plan" | "build" | "gate-race" | "finish" | "gate-result"
+export type Stage = "discuss" | "roles" | "gate-roles" | "plan" | "gate-plan" | "build" | "gate-race" | "finish" | "docs" | "gate-result"
   | "opening" | "critique" | "verdict" | "done" | "rejected" | "stopped";
 export type SessionMode = "build" | "debate";
 export const TERMINAL_STAGES: Stage[] = ["done", "rejected", "stopped"];
-export const BOARD_STAGES: Stage[] = ["build", "gate-race", "finish", "gate-result", "done", "rejected", "stopped"];
+export const BOARD_STAGES: Stage[] = ["build", "gate-race", "finish", "docs", "gate-result", "done", "rejected", "stopped"];
 
 // built and waiting only exist in a team: ready to be merged, and waiting for the owner's answer.
 export type TaskStatus = "pending" | "running" | "review" | "built" | "waiting" | "done" | "skipped";
@@ -106,6 +106,8 @@ export type SessionView = {
   issue?: { number: number; title: string; url: string };
   pr?: { number: number; title: string; url: string; base: string; head: string; posted: string | null };
   raceTask?: number;
+  // What the room did about docs this build made wrong: one line, what is still wrong, and a commit for each folder where something changed.
+  docs?: { note?: string; report?: string[]; commits?: Record<string, string> };
   skillProposal?: { name: string; description: string; body: string } | null;
   attention?: { kind: "gate" | "pause" | "question"; n?: number; task?: number; gate?: "roles" | "plan" | "race" | "result"; summary: string; options: string[]; decisions: string[]; memory?: string[] } | null;
 };

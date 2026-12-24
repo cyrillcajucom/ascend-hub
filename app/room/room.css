@@ -284,6 +284,8 @@
 .agent-room-wrong ul { margin: 6px 0 0; padding-left: 18px; font-size: 13px; }
 .agent-room-wrong label { font-size: 13px; font-weight: 700; }
 .agent-room-gate .agent-room-note { flex-basis: 100%; margin: 0; }
+.agent-room-gate .agent-room-docs { flex-basis: 100%; min-width: 0; }
+.agent-room-docs ul { margin: 6px 0; padding-left: 18px; font-size: 13px; overflow-wrap: anywhere; }
 .agent-room-gate .agent-room-produced { flex-basis: 100%; width: 100%; }
 .agent-room-gate .agent-room-skill-proposal { flex-basis: 100%; width: 100%; }
 .agent-room-skill-proposal summary { cursor: pointer; font-weight: 700; }

@@ -22,12 +22,18 @@ export function cleanSkillProposal(value) {
   return name && description && body ? { name, description, body } : null;
 }
 
+// What the lead AI saw to be wrong in the docs while it wrote the summary. The room checks that each file is a doc of the project.
+export function cleanDocs(value) {
+  return (Array.isArray(value) ? value : []).map(d => ({ file: oneLine(d?.file).replaceAll('\\', '/').replace(/^\.\//, ''), wrong: oneLine(d?.wrong).slice(0, 300) }))
+    .filter(d => d.file && d.wrong).slice(0, 10);
+}
+
 export function splitProposal(text) {
   const block = extractJsonBlock(text);
   const notes = block.ok ? cleanNotes(block.value?.memory) : [];
   const skill = block.ok ? cleanSkillProposal(block.value?.skill) : null;
   const summary = String(text).replace(/```json\s*\n[\s\S]*?```/g, '').trim();
-  return { summary, notes, skill };
+  return { summary, notes, skill, docs: block.ok ? cleanDocs(block.value?.docs) : [] };
 }
 
 export function memoryKey({ repo, project }) {

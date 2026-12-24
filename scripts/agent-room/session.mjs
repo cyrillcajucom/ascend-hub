@@ -7,7 +7,7 @@ import { conversationId, errorText, RATE_LIMITED, shellCommands, skillReads, sub
 import { dangerousCommand } from './guard.mjs';
 import { AGENT_IDS, extractJsonBlock, isReady, readPick, samePick, validateJudge, validatePlan, validateProgress, validateReassign, validateRoles, validateVerdict } from './parse.mjs';
 import { PROJECT_NAME, freeName, resolveDebateFolder, resolveProjectDir, resolveRepo, roomError } from './paths.mjs';
-import { branchDiff, commitAll, commitDiff, createProject, patchOf, createWorktree, suggestCheck, deleteBranch, excludeFromGit, fastForward, finishWorktree, githubItem, headCommit, lastCommitDiff, linkDependencies, openPullRequest, postPrReview, renderPlan, resetTo, rollback, rootCommit, runCheck, workingDiff, coveragePercent, trackedFiles } from './project.mjs';
+import { branchDiff, commitAll, commitDiff, createProject, patchOf, createWorktree, suggestCheck, deleteBranch, excludeFromGit, fastForward, finishWorktree, githubItem, headCommit, lastCommitDiff, linkDependencies, openPullRequest, postPrReview, producedFiles, renderPlan, resetTo, rollback, rootCommit, runCheck, workingDiff, coveragePercent, trackedFiles } from './project.mjs';
 import { projectName } from './project-name.mjs';
 import { AGENT_NAMES, buildPrompt } from './prompts.mjs';
 import { attention, GATES, names } from './attention.mjs';
@@ -19,6 +19,7 @@ import { recordOffers, recordRead } from './skill-usage.mjs';
 import { cleanWhy, evidence, REJECTED, shown } from './cases.mjs';
 import { attachmentLines, cleanAttachments, copyAttachments, saveAttachments, taskReferences } from './attachments.mjs';
 import { agentOrder, withModel } from './models.mjs';
+import { commandLine, docsWork, noticedLine, readDoc, staleDocs, staleLine, wrongCommands } from './docs-check.mjs';
 import { DEFAULT_TEAM, MAX_TEAM } from './parts.mjs';
 import { pastTurns, previewOf } from './estimate.mjs';
 import { dropParts, handOver, runPool, settle } from './pool.mjs';
@@ -385,6 +386,11 @@ export class RoomSession {
         .map(e => `# ${e.id} (${e.branch})\n${branchDiff(e.worktree, e.base)}`);
       return { commit, text: extras.length ? [`# ${basename(this.state.repo.dir)} (${this.state.repo.branch})\n${main}`, ...extras].join('\n\n') : main };
     }
+    if (commit === 'docs') {
+      const parts = this.places.filter(p => this.state.docs?.commits?.[p.id]).map(p => `${p.id ? `# ${p.id}\n` : ''}${commitDiff(p.dir, this.state.docs.commits[p.id])}`);
+      if (!parts.length) throw roomError('DIFF_INVALID');
+      return { commit, text: parts.join('\n\n') };
+    }
     const owner = this.state.plan?.tasks.find(t => t.commit && t.commit === commit);
     if (typeof commit !== 'string' || !/^[0-9a-f]{7,40}$/.test(commit) || !owner) throw roomError('DIFF_INVALID');
     return { commit, text: commitDiff(this.taskDir(owner), commit) };
@@ -606,6 +612,7 @@ export class RoomSession {
       case 'plan': return this.planStep();
       case 'build': return this.buildStep();
       case 'finish': return this.finishStep();
+      case 'docs': return this.docsStep();
       case 'opening':
       case 'critique': return this.debateStep();
       case 'verdict': return this.verdictStep();
@@ -656,6 +663,12 @@ export class RoomSession {
     return [{ id: basename(repo.dir), dir: projectDir, check: this.state.check }, ...extraRepos.map(e => ({ id: e.id, dir: e.worktree, check: e.check }))];
   }
 
+  // Every folder this session builds in, with the commit it began from. The main one has no id: its files are named without one.
+  get places() {
+    const { repo, projectDir, extraRepos = [] } = this.state;
+    return [{ id: '', dir: projectDir, base: repo?.base ?? rootCommit(projectDir) }, ...extraRepos.map(e => ({ id: e.id, dir: e.worktree, base: e.base }))];
+  }
+
   repoOf(task) { return this.repoList.find(r => r.id === task?.repo) ?? null; }
 
   // Where a task edits, commits and runs its checks; the main folder unless the plan put it in another repo.
@@ -677,13 +690,14 @@ export class RoomSession {
   // instead of pausing. Those of a task are listed in state.working while they run.
   // task: the plan task this turn works on, so the skills the agent opens are recorded on it, and the conversation it can go on with.
   // resume: { id, prompt } goes on with an earlier conversation; when that fails, the retry is a new one with the whole prompt.
-  async turn(agent, mode, prompt, activity, to = [], { cwd = this.state.projectDir, side = false, task = null, resume = null, ask } = {}) {
+  // talk: an object that gets the id of this conversation. spare: a side turn the session can do without, so no limit pauses for it and it is no broken step.
+  async turn(agent, mode, prompt, activity, to = [], { cwd = this.state.projectDir, side = false, task = null, resume = null, ask, talk = null, spare = false } = {}) {
     let lost = null;
     for (let attempt = 1; attempt <= 2; attempt++) {
       if (this.state.stage === 'stopped') return null;
       const hit = sessionLimitHit(this.state);
       if (hit) {
-        if (!this.state.pause) this.pauseWith(hit.reason, { kind: hit.kind });
+        if (!this.state.pause && !spare) this.pauseWith(hit.reason, { kind: hit.kind });
         return null;
       }
       if (!side) this.setActive(agent, activity);
@@ -722,11 +736,12 @@ export class RoomSession {
         this.noteReads(task, agent, record.reads);
         if (side && mode === 'edit' && record.conversation) task.conversation = { agent, id: record.conversation };
       }
+      if (talk) talk.id = record.conversation;
       if (this.state.stage === 'stopped') return null;
       if (blocked) return this.blockedTurn(agent, blocked, side, result.durationMs, record.usage, task);
       if (result.aborted) return null;
       const limited = result.ok ? null : this.rateLimit(agent, result, record.errors);
-      if (limited) return this.limitedTurn(agent, limited, side, task);
+      if (limited) return this.limitedTurn(agent, limited, side, task, spare);
       if (!side) this.setActive(null);
       this.countTurn(agent, result.durationMs, record.usage);
       if (result.ok) {
@@ -773,10 +788,10 @@ export class RoomSession {
   }
 
   // A rate-limited turn is not a failure: it is not counted and does not use up the retry; the session waits and runs the step again.
-  limitedTurn(agent, { retryAt }, side, task) {
+  limitedTurn(agent, { retryAt }, side, task, spare) {
     if (!side) this.setActive(null);
     const name = AGENT_NAMES[agent];
-    if (!task?.race) addTrouble(this.state, { kind: 'limit', task: task?.id, agent, why: `${name} is at its limit until ${clock(retryAt)}.` });
+    if (!task?.race && !spare) addTrouble(this.state, { kind: 'limit', task: task?.id, agent, why: `${name} is at its limit until ${clock(retryAt)}.` });
     // An AI at its limit rests, and the pool gives its parts to another or waits. shortcut: a race attempt just counts as failed; its rivals go on.
     if (side) {
       if (!task?.race) (this.state.resting ??= {})[agent] = retryAt;
@@ -1338,9 +1353,10 @@ export class RoomSession {
 
   async finishStep() {
     const orchestrator = this.state.roles.orchestrator;
-    const text = await this.turn(orchestrator, 'read', this.prompt('finish', orchestrator), 'summarizing', []);
+    const talk = {};
+    const text = await this.turn(orchestrator, 'read', this.prompt('finish', orchestrator), 'summarizing', [], { talk });
     if (text === null) return;
-    const { summary, notes, skill } = splitProposal(text);
+    const { summary, notes, skill, docs } = splitProposal(text);
     this.state.memoryProposal = notes;
     this.state.skillProposal = skill;
     if (this.state.repo) {
@@ -1350,10 +1366,91 @@ export class RoomSession {
       const hash = commitAll(this.state.projectDir, 'docs: summary');
       if (hash) this.say('room', `Committed ${hash} "docs: summary".`);
     }
-    this.state.stage = 'gate-result';
+    this.state.docs = { noticed: docs, talk: talk.id ? { agent: orchestrator, id: talk.id } : null };
+    this.state.stage = 'docs';
+    this.save();
+  }
+
+  // What this build made wrong in the docs is put right, in the docs only, before the owner decides.
+  // Whatever happens here, the checked code stays as it is and the result comes: every way out leads to the gate.
+  async docsStep() {
+    const { state } = this;
+    const { docs } = state;
+    const lead = state.roles.orchestrator;
+    docs.from ??= Object.fromEntries(this.places.map(p => [p.id, headCommit(p.dir)]));
+    Object.assign(docs, { files: [], report: [], commits: {}, note: '' });
+    this.save();
+    // After a restart the last try may have left anything, even commits.
+    for (const { id, dir } of this.places) resetTo(dir, docs.from[id]);
+    let asked = false;
+    for (const place of this.places) {
+      const named = line => (place.id ? `${place.id}/${line}` : line);
+      try {
+        const found = this.docsIn(place);
+        if (!found) continue;
+        docs.report.push(...found.report.map(named));
+        if (!found.files.length) continue;
+        asked = true;
+        this.setActive(lead, 'correcting the docs');
+        const { files, commit, left } = await this.correctDocs(place, found);
+        docs.files.push(...files.map(named));
+        docs.report.push(...left.map(named));
+        if (commit) docs.commits[place.id] = commit;
+      } catch (error) {
+        docs.report.push(named(`The docs could not be checked: ${error.message}`));
+      }
+      if (state.stage === 'stopped' || !docs.commits[place.id]) resetTo(place.dir, docs.from[place.id]);
+      if (state.stage === 'stopped') return;
+    }
+    docs.note = docs.files.length ? `Corrected ${docs.files.join(', ')}.` : asked ? `${AGENT_NAMES[lead]} did not correct the docs${sessionLimitHit(state) ? ', because the session is at its limit' : ''}.`
+      : docs.report.length ? 'Look at these lines in the docs yourself.' : 'This build made nothing in the docs wrong.';
+    state.active = null;
+    state.stage = 'gate-result';
     this.explain();
     this.save();
+    this.say('room', `Docs: ${[docs.note, ...docs.report].join('\n')}`);
     this.say('room', 'Work finished. Waiting for the owner to accept or reject.');
+  }
+
+  docsIn({ id, dir, base }) {
+    const { noticed } = this.state.docs;
+    const mine = id ? noticed.filter(n => n.file.startsWith(`${id}/`)).map(n => ({ ...n, file: n.file.slice(id.length + 1) })) : noticed;
+    return docsWork({ dir, base, noticed: mine, isNew: !this.state.repo });
+  }
+
+  // One turn by the AI that wrote the summary, and a second when the new text names commands that cannot work. Only the listed docs are taken over;
+  // everything else is put back. left: what is still wrong, for the owner.
+  async correctDocs({ id, dir, base }, work) {
+    const { docs, roles } = this.state;
+    const from = docs.from[id];
+    const lead = roles.orchestrator;
+    const wrongIn = file => wrongCommands(dir, file).map(w => ({ file, ...w }));
+    const early = new Set(work.files.flatMap(wrongIn).map(w => `${w.file} ${w.command}`));
+    const was = new Map(work.files.map(f => [f, readDoc(dir, f)]));
+    const extra = { ...work, changed: producedFiles(dir, base).files };
+    const talk = { id: !id && docs.talk?.agent === lead ? docs.talk.id : null };
+    let texts = new Map();
+    let wrong = [];
+    for (let go = 1; go <= 2; go++) {
+      const resume = talk.id ? { id: talk.id, prompt: this.prompt('docs', lead, { ...extra, wrong, goesOn: true }) } : null;
+      const reply = await this.turn(lead, 'edit', this.prompt('docs', lead, { ...extra, wrong }), 'correcting the docs', [], { cwd: dir, side: true, spare: true, talk, resume })
+        .catch(error => { this.say('room', `The docs turn failed: ${error.message}`); return null; });
+      if (this.state.stage === 'stopped') return { files: [], left: [] };
+      if (reply !== null) texts = new Map(work.files.map(f => [f, readDoc(dir, f)]).filter(([f, text]) => text && !was.get(f)?.equals(text)));
+      resetTo(dir, from);
+      for (const [file, text] of texts) writeFileSync(join(dir, file), text);
+      wrong = [...texts.keys()].flatMap(wrongIn).filter(w => !early.has(`${w.file} ${w.command}`));
+      if (reply === null || !wrong.length) break;
+    }
+    const commit = texts.size ? commitAll(dir, work.readme && texts.size === 1 && texts.has('README.md') ? 'docs: add a README' : 'docs: correct what this build changed') : null;
+    const stale = staleDocs(dir, base).filter(s => work.files.includes(s.file));
+    const left = [
+      ...stale.map(staleLine),
+      ...work.noticed.filter(n => !texts.has(n.file)).map(noticedLine),
+      ...wrong.filter(w => !stale.some(s => s.file === w.file && s.line === w.line)).map(w => commandLine(w.file, w)),
+      ...(work.readme && !texts.has('README.md') ? ['README.md is still missing.'] : []),
+    ];
+    return { files: commit ? [...texts.keys()] : [], commit, left };
   }
 
   async debateStep() {
@@ -1591,6 +1688,8 @@ export class RoomSession {
       label = to === 'roles' ? 'the roles' : 'the plan';
     } else {
       const { tasks } = state.plan;
+      // The docs were corrected last, so that goes back first, in every folder.
+      for (const { id: place, dir } of this.places) if (state.docs?.from) resetTo(dir, state.docs.from[place]);
       // A team merges parts as they get ready, so what was merged after the first one to go is done again too.
       const first = Math.min(...tasks.filter(t => t.id >= id && t.landed).map(t => t.landed));
       const again = tasks.filter(t => t.id >= id || t.landed > first);
@@ -1610,6 +1709,7 @@ export class RoomSession {
     }
     clearTimeout(this.retryTimer);
     state.pause = null;
+    delete state.docs;
     state.memoryProposal = [];
     this.say('room', `Owner rewound the session to ${label}.`);
     this.save();
