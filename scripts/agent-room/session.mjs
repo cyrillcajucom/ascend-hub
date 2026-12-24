@@ -19,6 +19,7 @@ import { attachmentLines, cleanAttachments, copyAttachments, saveAttachments, ta
 import { DEFAULT_TEAM, MAX_TEAM } from './parts.mjs';
 import { dropParts, handOver, runPool, settle } from './pool.mjs';
 import { MAX_ANSWER, take } from './questions.mjs';
+import { names, rolesForWay } from './way.mjs';
 import { MAX_WRONG, newCode, phoneChoices } from './phone.mjs';
 import { capturePreview, findBrowser, liveScreen, validatePreview } from './preview.mjs';
 import { appendJsonLine, readJson, readJsonLines, writeJsonAtomic } from './store.mjs';
@@ -31,7 +32,6 @@ const AUTO_RETRIES = 6;
 const KEEP_GOING_ROUNDS = 5;
 
 // Only Claude has a working sub-agent switch; it defaults to on.
-const others = agent => AGENT_IDS.filter(id => id !== agent);
 
 function subagentChoice(choice) {
   if (choice === undefined || choice === null) return { claude: true };
@@ -81,6 +81,7 @@ function chooseTeam(body, { bugfix, repos }) {
   return { size };
 }
 
+const inOrder = agents => AGENT_IDS.filter(id => agents.includes(id));
 const clock = iso => new Date(iso).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
 const cap = (text, max) => (text.length > max ? `${text.slice(0, max)}\n[truncated]` : text);
 const given = value => value !== undefined && value !== null && value !== '';
@@ -113,11 +114,11 @@ export class RoomSession {
     this.startLabels = new Map();
   }
 
-  static create({ dataDir, settings, runTurn }, body = {}) {
+  static create({ dataDir, settings, runTurn, agents = AGENT_IDS }, body = {}) {
     if (body.mode === 'debate') {
       // A debate's folder is the owner's own checkout, so nothing is ever written into it.
       if (given(body.attachments) && body.attachments.length) throw roomError('ATTACHMENTS_BUILD_ONLY', 'Attachments are for build sessions.');
-      return RoomSession.createDebate({ dataDir, settings, runTurn }, body);
+      return RoomSession.createDebate({ dataDir, settings, runTurn, agents }, body);
     }
     const { project, task, roles, repo, check } = body;
     const template = body.template ?? 'feature';
@@ -132,7 +133,8 @@ export class RoomSession {
       if (value !== undefined && value !== null && (typeof value !== 'string' || value.length > 500)) throw roomError(`${name.toUpperCase()}_INVALID`);
     }
     if (body.parallel !== undefined && body.parallel !== null && typeof body.parallel !== 'boolean') throw roomError('PARALLEL_INVALID');
-    const team = chooseTeam(body, { bugfix: template === 'bugfix', repos: Array.isArray(body.extraRepos) && body.extraRepos.length > 0 });
+    if (body.way !== undefined && body.way !== null && body.way !== 'one' && body.way !== 'team') throw roomError('WAY_INVALID', 'A build is worked on by one AI or a team.');
+    const team = chooseTeam(body.way === 'team' && !given(body.team) ? { ...body, team: true } : body, { bugfix: template === 'bugfix', repos: Array.isArray(body.extraRepos) && body.extraRepos.length > 0 });
     if (body.raceGate !== undefined && body.raceGate !== null && typeof body.raceGate !== 'boolean') throw roomError('RACE_GATE_INVALID');
     if (body.keepGoing !== undefined && body.keepGoing !== null && typeof body.keepGoing !== 'boolean') throw roomError('KEEP_GOING_INVALID');
     if (body.advisers !== undefined && body.advisers !== null && typeof body.advisers !== 'boolean') throw roomError('ADVISERS_INVALID');
@@ -150,10 +152,10 @@ export class RoomSession {
     const roleSets = activeRoleSets(dataDir, body.roleSets ?? null);
     let presetRoles = null;
     if (roles !== undefined && roles !== null) {
-      const checked = validateRoles(roles, roleSets.map(r => r.id));
+      const checked = validateRoles(roles, roleSets.map(r => r.id), agents);
       if (!checked.ok) throw roomError('ROLES_INVALID', checked.error);
       presetRoles = teamOf(checked.value);
-    }
+    } else if (given(body.way)) presetRoles = rolesForWay(body.way, agents)?.roles ?? null;
     const id = `${Date.now()}-${randomBytes(3).toString('hex')}`;
     let projectDir;
     let repoInfo = null;
@@ -215,7 +217,7 @@ export class RoomSession {
     }
     const state = {
       ...(attachments.length ? { attachments } : {}), ...(refs.files.length ? { fileRefs: refs.files } : {}),
-      id, mode: 'build', subagents, project, projectDir, stage: presetRoles ? 'plan' : 'discuss', roles: presetRoles,
+      id, mode: 'build', subagents, project, projectDir, stage: presetRoles ? 'plan' : agents.length > 1 ? 'discuss' : 'roles', roles: presetRoles, agents: inOrder(agents),
       task: found ? `${ownTask.trim() || `Resolve GitHub issue #${found.number}.`}\n\n${fromGitHub('GITHUB ISSUE', found)}` : ownTask.trim(),
       ...(found ? { issue: { number: found.number, title: found.title, url: found.url } } : {}),
       plan: null, discussTurns: 0, pause: null, active: null, createdAt: new Date().toISOString(),
@@ -235,17 +237,19 @@ export class RoomSession {
     session.say('room', repoInfo
       ? `Session started on branch ${repoInfo.branch} of ${repoInfo.dir} (worktree ${projectDir})${extras.map(e => `, and of ${e.dir} (worktree ${e.worktree})`).join('')}.`
       : `Session started for project "${project}" in ${projectDir}.`);
+    session.sayMissing();
     recordOffers(dataDir, [...new Set(roleSets.flatMap(s => s.skills.map(k => k.id)))]);
     return session;
   }
 
   // A debate only reads projectDir (an allowlisted repo); it never creates, commits or rolls back anything there.
   // pr: review a GitHub pull request of the folder's repo; its diff is saved with the session and shown to every agent.
-  static createDebate({ dataDir, settings, runTurn }, { question, folder, judge = 'codex', subagents: choice, pr: prRef }) {
+  static createDebate({ dataDir, settings, runTurn, agents = AGENT_IDS }, { question, folder, judge = 'codex', subagents: choice, pr: prRef }) {
     const subagents = subagentChoice(choice);
     const ownQuestion = question ?? '';
     if (typeof ownQuestion !== 'string' || (!ownQuestion.trim() && !given(prRef)) || ownQuestion.length > 4000) throw roomError('QUESTION_INVALID');
     if (!AGENT_IDS.includes(judge)) throw roomError('JUDGE_INVALID');
+    const chosen = agents.includes(judge) ? judge : agents[0];
     const projectDir = resolveDebateFolder(folder, settings);
     const pr = given(prRef) ? githubItem(projectDir, 'pr', prRef, settings.gh) : null;
     const id = `${Date.now()}-${randomBytes(3).toString('hex')}`;
@@ -255,14 +259,15 @@ export class RoomSession {
         + `${ownQuestion.trim() ? `\nThe owner adds: ${ownQuestion.trim()}` : ''}\n\n${fromGitHub('PULL REQUEST', pr)}`
       : ownQuestion.trim();
     const state = {
-      id, mode: 'debate', subagents, project: basename(projectDir), projectDir, task, stage: 'opening', roles: null, judge,
-      plan: null, debateTurns: 0, answer: null, pause: null, active: null, createdAt: new Date().toISOString(),
+      id, mode: 'debate', subagents, project: basename(projectDir), projectDir, task, stage: 'opening', roles: null, judge: chosen,
+      agents: inOrder(agents), plan: null, debateTurns: 0, answer: null, pause: null, active: null, createdAt: new Date().toISOString(),
       ...(pr ? { pr: { number: pr.number, title: pr.title, url: pr.url, base: pr.base, head: pr.head, posted: null } } : {}),
     };
     const session = new RoomSession({ dir: join(dataDir, 'sessions', id), settings, runTurn, state, transcript: [] });
     session.save();
     if (pr) writeFileSync(join(session.dir, 'pr.diff'), pr.diff, 'utf8');
-    session.say('room', `Debate started in ${projectDir}. Judge: ${AGENT_NAMES[judge]}.`);
+    session.say('room', `Debate started in ${projectDir}. Judge: ${AGENT_NAMES[chosen]}.`);
+    session.sayMissing();
     return session;
   }
 
@@ -526,11 +531,21 @@ export class RoomSession {
     }
   }
 
+  // The AIs this session can use: those that were ready at its start.
+  get agents() { return this.state.agents ?? AGENT_IDS; }
+
+  others(agent) { return this.agents.filter(id => id !== agent); }
+
+  sayMissing() {
+    const missing = AGENT_IDS.filter(id => !this.agents.includes(id));
+    if (missing.length) this.say('room', `${names(missing)} ${missing.length > 1 ? 'are' : 'is'} not available. ${names(this.agents)} ${this.agents.length > 1 ? 'work' : 'works'} without ${missing.length > 1 ? 'them' : 'it'}.`);
+  }
+
   prompt(stage, agent, extra = {}) {
     return buildPrompt({
       stage, agent, roles: this.state.roles, task: this.state.task,
       planText: this.state.plan ? renderPlan(this.state.plan.tasks) : '', transcript: this.transcript,
-      extra: { template: this.state.template, team: this.state.team && { size: this.teamSize, tasks: this.state.plan?.tasks ?? [] }, attached: attachmentLines(this.state.attachments, this.state.fileRefs), ownerNotes: this.state.ownerNotes, connectors: this.connectors, repos: this.repoList, questions: (this.state.questions ?? []).filter(q => q.answer && !q.closed), ...extra },
+      extra: { agents: this.agents, template: this.state.template, team: this.state.team && { size: this.teamSize, tasks: this.state.plan?.tasks ?? [] }, attached: attachmentLines(this.state.attachments, this.state.fileRefs), ownerNotes: this.state.ownerNotes, connectors: this.connectors, repos: this.repoList, questions: (this.state.questions ?? []).filter(q => q.answer && !q.closed), ...extra },
       memory: this.projectMemory(), roleSets: this.state.roleSets ?? [],
     });
   }
@@ -733,17 +748,18 @@ export class RoomSession {
 
   async discussStep() {
     const state = this.state;
-    const agent = AGENT_IDS[state.discussTurns % AGENT_IDS.length];
-    const text = await this.turn(agent, 'read', this.prompt('discuss', agent), 'thinking', others(agent));
+    const agent = this.agents[state.discussTurns % this.agents.length];
+    const text = await this.turn(agent, 'read', this.prompt('discuss', agent), 'thinking', this.others(agent));
     if (text === null) return;
     state.discussTurns += 1;
-    const latest = AGENT_IDS.map(id => this.transcript.findLast(m => m.from === id));
+    const latest = this.agents.map(id => this.transcript.findLast(m => m.from === id));
     if (state.discussTurns >= this.settings.maxDiscussTurns || latest.every(m => m && isReady(m.text))) state.stage = 'roles';
     this.save();
   }
 
   async rolesStep() {
-    const roles = await this.jsonTurn('codex', this.prompt('roles', 'codex'), 'proposing roles', v => validateRoles(v, this.setIds), []);
+    const [first] = this.agents;
+    const roles = await this.jsonTurn(first, this.prompt('roles', first), 'proposing roles', v => validateRoles(v, this.setIds, this.agents), []);
     if (!roles) return;
     const { options, ...chosen } = roles;
     this.state.roles = chosen;
@@ -866,7 +882,7 @@ export class RoomSession {
   reviewPasses(task) {
     const { roles } = this.state;
     const on = new Set(this.setIds);
-    const pick = set => AGENT_IDS.find(id => id !== task.assignee && roles.wear?.[id]?.includes(set)) ?? roles.reviewer ?? roles.orchestrator;
+    const pick = set => this.agents.find(id => id !== task.assignee && roles.wear?.[id]?.includes(set)) ?? roles.reviewer ?? roles.orchestrator;
     const passes = [];
     // A team's parts had their second look before the merge (pool.mjs).
     if (roles.reviewer && !this.state.team) passes.push({ kind: 'code', agent: roles.reviewer, set: on.has('code-reviewer') ? 'code-reviewer' : null });
@@ -1226,23 +1242,24 @@ export class RoomSession {
 
   async debateStep() {
     const state = this.state;
-    const agent = AGENT_IDS[state.debateTurns % AGENT_IDS.length];
+    const { agents } = this;
+    const agent = agents[state.debateTurns % agents.length];
     // Openings must be independent, so they never see the conversation.
     const transcript = state.stage === 'opening' ? [] : this.transcript.filter(m => m.from !== 'room');
     const diff = state.pr ? readFileSync(join(this.dir, 'pr.diff'), 'utf8') : null;
-    const prompt = buildPrompt({ stage: state.stage, agent, roles: null, task: state.task, transcript, extra: { diff, ownerNotes: state.ownerNotes } });
-    const text = await this.turn(agent, 'read', prompt, state.stage === 'opening' ? 'answering' : 'critiquing', state.stage === 'opening' ? [] : others(agent));
+    const prompt = buildPrompt({ stage: state.stage, agent, roles: null, task: state.task, transcript, extra: { agents, diff, ownerNotes: state.ownerNotes } });
+    const text = await this.turn(agent, 'read', prompt, state.stage === 'opening' ? 'answering' : 'critiquing', state.stage === 'opening' ? [] : this.others(agent));
     if (text === null) return;
     state.debateTurns += 1;
-    if (state.debateTurns === AGENT_IDS.length) state.stage = 'critique';
-    if (state.debateTurns === AGENT_IDS.length * 2) state.stage = 'verdict';
+    if (state.debateTurns === agents.length) state.stage = 'critique';
+    if (state.debateTurns === agents.length * 2) state.stage = 'verdict';
     this.save();
   }
 
   async verdictStep() {
     const state = this.state;
     const transcript = this.transcript.filter(m => m.from !== 'room');
-    const text = await this.turn(state.judge, 'read', buildPrompt({ stage: 'verdict', agent: state.judge, roles: null, task: state.task, transcript, extra: { ownerNotes: state.ownerNotes } }), 'judging', [...AGENT_IDS]);
+    const text = await this.turn(state.judge, 'read', buildPrompt({ stage: 'verdict', agent: state.judge, roles: null, task: state.task, transcript, extra: { ownerNotes: state.ownerNotes } }), 'judging', [...this.agents]);
     if (text === null) return;
     writeFileSync(join(this.dir, 'answer.md'), `${text}\n`, 'utf8');
     state.answer = text;
@@ -1257,7 +1274,7 @@ export class RoomSession {
     if (!pr || stage !== 'done' || !answer) throw roomError('REVIEW_NOT_READY');
     if (pr.posted) throw roomError('REVIEW_POSTED', `Already posted at ${pr.posted}.`);
     const file = join(this.dir, 'pr-review.md');
-    writeFileSync(file, `_Review from the Ascend Agent Room: Codex, Claude and Antigravity each reviewed this pull request and ${AGENT_NAMES[judge]} wrote the combined verdict._\n\n${answer}\n`, 'utf8');
+    writeFileSync(file, `_Review from the Ascend Agent Room: ${names(this.agents)} each reviewed this pull request and ${AGENT_NAMES[judge]} wrote the combined verdict._\n\n${answer}\n`, 'utf8');
     postPrReview(projectDir, pr.number, file, this.settings.gh);
     pr.posted = new Date().toISOString();
     this.say('room', `Owner posted the review to pull request #${pr.number}.`);
@@ -1278,7 +1295,7 @@ export class RoomSession {
     if (gate === 'roles') {
       if (decision !== 'approve') throw roomError('DECISION_INVALID');
       if (roles !== undefined) {
-        const checked = validateRoles(roles, this.setIds);
+        const checked = validateRoles(roles, this.setIds, this.agents);
         if (!checked.ok) throw roomError('ROLES_INVALID', checked.error);
         state.roles = teamOf(checked.value);
       }

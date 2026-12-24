@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { copyAttachments } from './attachments.mjs';
 import { outside } from './parts.mjs';
-import { AGENT_IDS, validateVerdict } from './parse.mjs';
+import { validateVerdict } from './parse.mjs';
 import { branchDiff, changedFiles, commitAll, commitFiles, conflictMarkers, createWorktree, finishWorktree, headCommit, linkDependencies, refreshCopy, resetTo, restoreFiles, rollback, sameTree, squashMerge, takeDependencies } from './project.mjs';
 import { AGENT_NAMES } from './prompts.mjs';
 import { openQuestion, raise, readAsk, settleQuestion } from './questions.mjs';
@@ -153,7 +153,7 @@ function hold(task, kind, reason, extra = {}) {
 // Who can look at a part before it is merged: any AI of this session but its author, the session's reviewer first, then by room left.
 export function lookers(session, task) {
   const { reviewer } = session.state.roles;
-  return (session.state.agents ?? AGENT_IDS).filter(a => a !== task.assignee && !session.resting(a))
+  return session.agents.filter(a => a !== task.assignee && !session.resting(a))
     .sort((a, b) => (b === reviewer) - (a === reviewer) || session.fullness(a) - session.fullness(b));
 }
 

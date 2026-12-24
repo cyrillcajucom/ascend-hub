@@ -4,7 +4,7 @@ import { resolveRepo, roomError } from './paths.mjs';
 import { visionReminders } from './reminders.mjs';
 import { readShort } from './short-entry.mjs';
 import { entryText } from './trackers.mjs';
-import { defaultTask } from './tray.mjs';
+import { newBuild } from './tray.mjs';
 
 // Problems the owner reads as the reason under an action; anything else is a real error.
 const REFUSALS = new Set(['NOTES_TOO_LONG', 'TASK_INVALID', 'TASK_UNKNOWN', 'TASKS_UNREADABLE', 'REMINDER_INVALID', 'REMINDERS_UNREADABLE', 'ENTRY_INVALID', 'ENTRY_UNKNOWN', 'TRACKER_UNAVAILABLE', 'PATH_BUSY', 'PATH_ARCHIVED']);
@@ -131,13 +131,14 @@ export class DeskActions {
   startBody({ mode, text, path: id }) {
     const repo = id ? this.brain.get(id).repo : null;
     if (mode === 'debate') return { mode, question: text, folder: repo ?? this.room.folders()[0] ?? refuse('The Agent Room has no folder to debate in.') };
-    if (!repo) return defaultTask(text);
+    const build = { ...newBuild(text), ...(mode === 'team' ? { way: 'team' } : {}) };
+    if (!repo) return build;
     try {
       resolveRepo(repo, this.brain.settings);
     } catch {
       refuse(`The Agent Room cannot build in ${repo}. It builds in the git repositories its settings name.`);
     }
-    return { ...defaultTask(text), repo };
+    return { ...build, repo };
   }
 
   // Hub's answer to a message that plain rules can handle, already carried out; null when an AI must read it. about: for the

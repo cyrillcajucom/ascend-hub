@@ -90,7 +90,7 @@ function actionsHelp(path, now, desk) {
     ...(desk ? [
       ['handoff', { text: 'the whole message', ...at }, 'handoff: sends a message to the chat of a path, where its own AIs answer it.'],
       ['ask', { agent: 'codex', text: 'the whole question' }, 'ask: asks Codex ("codex") or Gemini ("agy") one question. They see nothing but its text, so write everything they need into it. Their answer appears in this chat after yours.'],
-      ['start', { mode: 'debate', text: 'the question', ...at }, 'start: offers a debate between all three AIs ("debate") or a build in the Agent Room ("build", with the whole task as its text). It starts only after the owner clicks. Leave path out when it belongs to none.'],
+      ['start', { mode: 'debate', text: 'the question', ...at }, 'start: offers a debate between the AIs ("debate"), a build in the Agent Room ("build", with the whole task as its text) or a build by a team that works on several parts at once ("team", when the task splits into parts in different files). It starts only after the owner clicks. Leave path out when it belongs to none.'],
     ] : []),
   ].filter(Boolean);
   return `You can also ask Hub to do these things. To use them, end your reply with one fenced json block in this shape, and nothing after it:
@@ -221,7 +221,7 @@ function readExecutiveAction(value, { n, type, text }, targets, refuse) {
   if (!whole || whole.length > MAX_PASSED_ON) return refuse(`What it passes on is 1 to ${MAX_PASSED_ON} characters.`);
   if (type === 'ask') return ['codex', 'agy'].includes(value.agent) ? { n, type, text: whole, state: 'done', agent: value.agent } : refuse('It can ask Codex or Gemini.');
   if (type === 'handoff') return target ? { n, type, text: whole, state: 'done', ...place } : refuse('It did not say which path.');
-  return ['debate', 'build'].includes(value.mode) ? { n, type, text: whole, state: 'done', mode: value.mode, ...place } : refuse('It can start a debate or a build.');
+  return ['debate', 'build', 'team'].includes(value.mode) ? { n, type, text: whole, state: 'done', mode: value.mode, ...place } : refuse('It can start a debate, a build or a team.');
 }
 
 function readOwnAction(value, { n, type, text }, refuse) {

@@ -27,6 +27,15 @@ test('queued sessions persist, keep their order, can be removed, and never carry
   assert.equal(again.take(), null);
 });
 
+test('an item that cannot start yet does not hold up the ones behind it', () => {
+  const q = new RoomQueue(dir());
+  q.add({ project: 'a', task: 'Needs Claude' });
+  q.add({ project: 'b', task: 'Needs nobody' });
+  assert.equal(q.take(item => item.title !== 'Needs Claude').title, 'Needs nobody');
+  assert.equal(q.take(() => false), null);
+  assert.deepEqual(q.items.map(i => i.title), ['Needs Claude']);
+});
+
 test('daily runs move a day, weekday runs skip the weekend, and missed runs jump to the next one after now', () => {
   const friday = new Date(local(2026, 10, 23)).toISOString();
   assert.equal(nextRun({ repeat: 'daily', nextRun: friday }, local(2026, 10, 23, 9, 1)), new Date(local(2026, 10, 24)).toISOString());

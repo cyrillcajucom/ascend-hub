@@ -14,7 +14,7 @@ import { connectorList } from './connectors.mjs';
 import { AGENT_IDS } from './parse.mjs';
 import { listDebateFolders, listRepos, resolveRepo, roomDataDir, roomError } from './paths.mjs';
 import { finishWorktree, producedBlob, producedFiles, producedZip, projectFile, projectFiles, rootCommit, suggestCheck } from './project.mjs';
-import { claudeQuota, latestCodexQuota, quotaWarning } from './quota.mjs';
+import { claudeQuota, fullness, latestCodexQuota, quotaWarning } from './quota.mjs';
 import { memoryPullRequest, readMemory, writeMemory } from './memory.mjs';
 import { attentionNotifier, phonePush } from './notify.mjs';
 import { replyWatcher } from './phone.mjs';
@@ -29,6 +29,7 @@ import { readJson, readJsonLines, writeJsonAtomic } from './store.mjs';
 import { Tasks } from './tasks.mjs';
 import { ensureRoomToken } from './token.mjs';
 import { Trackers } from './trackers.mjs';
+import { canStart, decideWay } from './way.mjs';
 import { PROBE_TTL_MS, defaultTask, needsOwner, sessionsEnded, sessionsToday, trayView } from './tray.mjs';
 
 const MAX_BODY = 64 * 1024;
@@ -254,16 +255,19 @@ export async function startRoomServer({ dataDir, settings, runTurn = realRunTurn
     if (agent === 'codex') refreshCodexQuota();
     return quota[agent];
   } });
-  // The queue runner: due schedules join the queue, and the next item starts once no session runs and every agent is ready.
+  // The AIs that can work now, the one with the most room left first.
+  const readyAgents = () => AGENT_IDS.filter(id => agents[id].state === 'ready').sort((a, b) => fullness(quota[a]) - fullness(quota[b]));
+  const newSession = body => watch(RoomSession.create({ dataDir, settings, runTurn, agents: readyAgents() }, body));
+  // The queue runner: due schedules join the queue, and the first item whose AIs are ready starts once no session runs.
   // A start that fails (a bad body, a missing repo) is kept with its reason and the queue moves on.
   const runQueue = () => {
     queue.due();
     if (busy() || !queue.items.length) return;
     if (Date.now() - probedAt > probeTtlMs) return refreshProbes();
-    if (AGENT_IDS.some(id => agents[id].state !== 'ready')) return;
-    const item = queue.take();
+    const item = queue.take(waiting => canStart(waiting.body, agents).ok);
+    if (!item) return;
     try {
-      session = watch(RoomSession.create({ dataDir, settings, runTurn }, item.body));
+      session = newSession(item.body);
       session.say('room', `Started from the queue${item.source.startsWith('schedule:') ? ' by a schedule' : ''}: ${item.title}`);
       session.kick();
     } catch (error) {
@@ -329,12 +333,13 @@ export async function startRoomServer({ dataDir, settings, runTurn = realRunTurn
       if (route === 'POST /tray/task') {
         const text = String(body?.text ?? '').trim();
         if (!text) return send(400, { error: 'TEXT_REQUIRED', message: 'Type a task first.' });
-        const brief = defaultTask(text);
+        const brief = defaultTask(text, listDebateFolders(settings));
+        if (!(brief.task ?? brief.question)) return send(400, { error: 'TEXT_REQUIRED', message: 'Say what to do too, for example "work as a team: build a map site".' });
         if (busy()) return send(201, { queued: true, item: queue.add(brief), ...queue.view() });
         if (Date.now() - probedAt > probeTtlMs) await refreshProbes();
-        const missing = AGENT_IDS.filter(id => agents[id].state !== 'ready');
-        if (missing.length) return send(409, { error: 'AGENTS_NOT_READY', message: `Not ready: ${missing.join(', ')}.` });
-        session = watch(RoomSession.create({ dataDir, settings, runTurn }, brief));
+        const can = canStart(brief, agents);
+        if (!can.ok) return send(409, { error: can.code, message: can.message });
+        session = newSession(brief);
         session.kick();
         return send(201, { session: session.summary() });
       }
@@ -371,6 +376,19 @@ export async function startRoomServer({ dataDir, settings, runTurn = realRunTurn
         phonePush(settings.notify, text, fetchImpl);
         return send(200, { sent: Boolean(settings.notify?.ntfy) });
       }
+      // One AI, a debate or a team: the owner's own words, else one short turn of the AI with the most room left.
+      if (route === 'POST /way') {
+        const text = String(body?.text ?? '').trim();
+        const signal = AbortSignal.timeout(60_000);
+        const way = text && text.length <= 4000 ? await decideWay(text, async prompt => {
+          for (const id of readyAgents()) {
+            const answer = await desk.runAgent(id, settings.models.quick[id], { prompt, repo: null, signal });
+            if (answer.text) return answer;
+          }
+          return null;
+        }) : null;
+        return way?.text ? send(200, way) : send(400, { error: 'TEXT_REQUIRED', message: 'Say what to do, in up to 4,000 characters.' });
+      }
       if (route === 'GET /queue') return send(200, queue.view());
       if (route === 'POST /queue') {
         const item = queue.add(body?.body);
@@ -384,9 +402,9 @@ export async function startRoomServer({ dataDir, settings, runTurn = realRunTurn
       if (route === 'POST /schedules') return send(201, { item: queue.schedule(body ?? {}), ...queue.view() });
       if (route === 'POST /sessions') {
         if (busy()) return send(409, { error: 'SESSION_ACTIVE', message: 'A session is already running.' });
-        const missing = AGENT_IDS.filter(id => agents[id].state !== 'ready');
-        if (missing.length) return send(409, { error: 'AGENTS_NOT_READY', message: `Not ready: ${missing.join(', ')}.` });
-        session = watch(RoomSession.create({ dataDir, settings, runTurn }, body));
+        const can = canStart(body, agents);
+        if (!can.ok) return send(409, { error: can.code, message: can.message });
+        session = newSession(body);
         session.kick();
         return send(201, { session: session.summary() });
       }

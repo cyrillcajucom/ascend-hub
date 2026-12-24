@@ -270,20 +270,21 @@ test('a question in the owner\'s own words goes out at once, and a failure is sa
 
 test('a build or debate waits for a click and then joins the Agent Room\'s queue', async () => {
   const { settings, brain, hub, tasks, started, ask, act, executive } = desk(() => actions({ type: 'start', mode: 'debate', text: 'Which database?' }, { type: 'start', mode: 'build', text: 'Add a dark mode', path: hub.id }, { type: 'start', mode: 'build', text: 'A tiny timer app' },
-    { type: 'start', mode: 'debate', text: 'Is it fast enough?', path: hub.id }, { type: 'start', mode: 'war', text: 'x' }));
+    { type: 'start', mode: 'debate', text: 'Is it fast enough?', path: hub.id }, { type: 'start', mode: 'war', text: 'x' }, { type: 'start', mode: 'team', text: 'A map site' }));
   const repo = join(settings.buildsRoot, 'site');
   mkdirSync(repo, { recursive: true });
   execFileSync('git', ['init', '-q'], { cwd: repo });
   settings.debateFolders = [repo];
   brain.update(hub.id, { repo });
   const answer = await ask(executive, 'go');
-  assert.deepEqual([answer.actions.map(a => a.state), started], [['waiting', 'waiting', 'waiting', 'waiting', 'refused'], []]);
-  for (const n of [1, 2, 3, 4]) assert.equal(act(executive, answer, n, 'accept').state, 'accepted');
+  assert.deepEqual([answer.actions.map(a => a.state), started], [['waiting', 'waiting', 'waiting', 'waiting', 'refused', 'waiting'], []]);
+  for (const n of [1, 2, 3, 4, 6]) assert.equal(act(executive, answer, n, 'accept').state, 'accepted');
   assert.deepEqual(started, [
     { mode: 'debate', question: 'Which database?', folder: 'D:\\code' },
     { template: 'feature', project: 'add-a-dark', repo, task: 'Add a dark mode' },
     { template: 'feature', project: 'a-tiny-timer', task: 'A tiny timer app' },
     { mode: 'debate', question: 'Is it fast enough?', folder: repo },
+    { template: 'feature', project: 'a-map-site', task: 'A map site', way: 'team' },
   ]);
   settings.debateFolders = [];
   assert.match((await ask(executive, 'again')).actions[1].why, /Agent Room cannot build/);

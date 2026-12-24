@@ -175,26 +175,32 @@ function ownRules(task, tasks) {
   ].join('\n');
 }
 
+const rolesExample = ([one, two = one, three = null]) => ({ orchestrator: one, coders: [two], reviewer: three, options: [`Make ${AGENT_NAMES[two]} the orchestrator`, `Let ${AGENT_NAMES[three ?? one]} code too`] });
+
 function stageRules(stage, agent, roles, extra, roleSets = []) {
   const coders = roles?.coders ?? [];
   const sets = setLines(roleSets, roles);
+  const agents = extra.agents ?? AGENT_IDS;
+  const count = ['no', 'one', 'two', 'three'];
+  const listed = agents.map(id => `${AGENT_NAMES[id]} (${id})`);
+  const everyone = listed.length > 1 ? `${listed.slice(0, -1).join(', ')} and ${listed.at(-1)}` : listed[0];
   const team = coders.map(id => `- ${AGENT_NAMES[id]} (${id}) ${CAPABILITIES[id]}`).join('\n');
   switch (stage) {
     case 'discuss':
       return [
-        'You are in a planning discussion with two other AI coding agents: Codex (codex), Claude (claude) and Antigravity (agy).',
+        `You are in a planning discussion with ${count[agents.length - 1]} other AI coding agent${agents.length === 2 ? '' : 's'}: ${everyone}.`,
         "Discuss how to build the owner's task and who should take which role:",
         '- orchestrator: plans the work, assigns tasks, writes the final summary (read-only)',
         '- coder: edits files in the project (one or more agents)',
         "- reviewer: optional, reviews each task's changes (read-only)",
         'One agent may hold several roles. What each agent can do when coding:',
-        ...AGENT_IDS.map(id => `- ${AGENT_NAMES[id]} ${CAPABILITIES[id]}`),
+        ...agents.map(id => `- ${AGENT_NAMES[id]} ${CAPABILITIES[id]}`),
         'You are read-only now: do not edit files or run commands that change anything.',
         sets ? `The owner turned on these role sets, specialist roles an agent can wear:\n${sets}\nAlso agree which agent wears which set.` : '',
         'Keep your message under 200 words. When you agree with the current proposal, end your message with [READY].',
       ].filter(Boolean).join('\n');
     case 'roles':
-      return 'Write the roles the discussion agreed on (or your best proposal) as one fenced json block and nothing else:\n```json\n{"orchestrator": "codex", "coders": ["claude"], "reviewer": "agy", "options": ["Make Claude the reviewer", "Let Antigravity code too"]}\n```\nUse the agent ids codex, claude, agy. reviewer may be null. options lists 2 to 4 short changes the owner might want instead (each under 160 characters). If the owner asked for changes in the conversation, apply them. Do not edit files.'
+      return 'Write the roles the discussion agreed on (or your best proposal) as one fenced json block and nothing else:\n```json\n' + JSON.stringify(rolesExample(agents)) + `\n\`\`\`\nUse the agent ids ${agents.join(', ')}. reviewer may be null. options lists 2 to 4 short changes the owner might want instead (each under 160 characters). If the owner asked for changes in the conversation, apply them. Do not edit files.`
         + (sets ? `\nAlso add "wear", saying which agent wears which role set, for example "wear": {"claude": ["${roleSets[0].id}"]}. The role sets are:\n${sets}` : '');
     case 'plan':
       if (extra.team) return teamPlanRules(team, coders, extra.team.size, sets);
@@ -274,14 +280,14 @@ function stageRules(stage, agent, roles, extra, roleSets = []) {
         + 'Leave "skill" out unless it is clearly reusable; the owner decides whether to keep it.';
     case 'opening':
       return [
-        "This is a debate between three AI agents: Codex (codex), Claude (claude) and Antigravity (agy). Answer the owner's question on your own, without seeing the other agents' answers.",
+        `This is a debate between ${count[agents.length]} AI agents: ${everyone}. Answer the owner's question on your own, without seeing the other agents' answers.`,
         'You may read files in the current folder to ground your answer in the real code. You are read-only: Do not edit files or run commands that change anything.',
         'Give a clear position, your main reasons and the risks. Keep it under 400 words.',
       ].join('\n');
     case 'critique':
       return [
         'This is the critique round of a debate. The opening answers (and any earlier critiques) are in the conversation below.',
-        'Critique the other two answers: what is wrong, missing or risky, and what is better than yours. Then state whether you keep or revise your own position, and why.',
+        `Critique the other ${agents.length > 2 ? 'two answers' : 'answer'}: what is wrong, missing or risky, and what is better than yours. Then state whether you keep or revise your own position, and why.`,
         'You are read-only: Do not edit files or run commands that change anything. Keep it under 400 words.',
       ].join('\n');
     case 'verdict':

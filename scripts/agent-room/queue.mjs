@@ -91,10 +91,12 @@ export class RoomQueue {
     return due;
   }
 
-  // The next item to start, taken off the queue.
-  take() {
-    const item = this.items.shift() ?? null;
-    if (item) this.save();
+  // The first item that can start now, taken off the queue. One that waits for an AI keeps its place.
+  take(canStart = () => true) {
+    const item = this.items.find(canStart) ?? null;
+    if (!item) return null;
+    this.items = this.items.filter(i => i !== item);
+    this.save();
     return item;
   }
 

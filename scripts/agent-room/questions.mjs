@@ -1,7 +1,7 @@
 // Parts of a team ask while they work: each other, or the owner. The Executive answers for the owner when their notes already do.
 // Only the part that asks waits; what was answered goes into its prompt and into that of the part that promised it.
 import { existsSync } from 'node:fs';
-import { AGENT_IDS, extractJsonBlock } from './parse.mjs';
+import { extractJsonBlock } from './parse.mjs';
 import { AGENT_NAMES } from './prompts.mjs';
 
 export const MAX_ASKS = 2; // for each part in each round
@@ -68,7 +68,7 @@ async function fromNotes(session, { question }) {
   const controller = new AbortController();
   session.controllers.add(controller);
   try {
-    return await session.askExecutive?.({ question, repo: state.repo?.dir ?? state.projectDir, agents: state.agents ?? AGENT_IDS, signal: controller.signal }) ?? null;
+    return await session.askExecutive?.({ question, repo: state.repo?.dir ?? state.projectDir, agents: session.agents, signal: controller.signal }) ?? null;
   } catch {
     return null; // then the owner is asked
   } finally {
@@ -80,7 +80,7 @@ async function fromNotes(session, { question }) {
 async function askPart(session, task, question) {
   const { state } = session;
   const target = state.plan.tasks[question.to - 1];
-  const others = (state.agents ?? AGENT_IDS).filter(a => a !== target.assignee)
+  const others = session.agents.filter(a => a !== target.assignee)
     .sort((a, b) => (a === task.assignee) - (b === task.assignee) || session.fullness(a) - session.fullness(b));
   for (const agent of [target.assignee, ...others].filter(a => !session.resting(a))) {
     const copy = target.copy && existsSync(target.copy.dir) ? target.copy.dir : null;

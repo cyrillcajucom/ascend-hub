@@ -58,16 +58,19 @@ test('a second room on a taken port touches nothing before failing', async () =>
   blocker.close();
 });
 
-test('status reports agent availability and refuses to start until all are ready', async () => {
+test('status reports agent availability, and a role for an AI that is not there is refused', async t => {
   const { room, call } = await boot({ probe: async id => (id === 'agy' ? { state: 'offline', detail: 'not signed in' } : { state: 'ready' }) });
+  t.after(() => room.close());
   await new Promise(resolve => setTimeout(resolve, 20));
   const status = await (await call('GET', '/status')).json();
   assert.deepEqual(status.agents.agy, { state: 'offline', detail: 'not signed in' });
   assert.equal(status.agents.codex.state, 'ready');
-  const res = await call('POST', '/sessions', { project: 'p', task: 't', roles: ROLES });
+  const res = await call('POST', '/sessions', { project: 'p', task: 't', roles: { ...ROLES, reviewer: 'agy' } });
   assert.equal(res.status, 409);
-  assert.equal((await res.json()).error, 'AGENTS_NOT_READY');
-  await room.close();
+  assert.equal((await res.json()).error, 'ROLE_NOT_READY');
+  assert.equal((await call('POST', '/sessions', { project: 'p', task: 't', roles: ROLES })).status, 201, 'the others can work');
+  const { session } = await (await call('GET', '/sessions/current')).json();
+  assert.deepEqual(session.agents, ['codex', 'claude']);
 });
 
 test('one session at a time; gate, view and stop through the API', async () => {
@@ -185,12 +188,34 @@ test('POST /tray/task starts a feature build, or queues it while busy', async ()
   await room.close();
 });
 
-test('POST /tray/task names the agents that are not ready', async () => {
-  const { room, call } = await boot({ probe: async id => ({ state: id === 'agy' ? 'offline' : 'ready' }) });
-  const res = await call('POST', '/tray/task', { text: 'Build a todo app' });
+test('POST /tray/task starts with who is there, and says so when nobody is', async t => {
+  const none = await boot({ probe: async () => ({ state: 'offline' }) });
+  t.after(() => none.room.close());
+  const res = await none.call('POST', '/tray/task', { text: 'Build a todo app' });
   assert.equal(res.status, 409);
-  assert.match((await res.json()).message, /agy/);
-  await room.close();
+  assert.match((await res.json()).message, /No AI is ready/);
+  const some = await boot({ probe: async id => ({ state: id === 'agy' ? 'offline' : 'ready' }) });
+  t.after(() => some.room.close());
+  assert.equal((await some.call('POST', '/tray/task', { text: 'work as a team' })).status, 400, 'that is no task yet');
+  assert.equal((await some.call('POST', '/tray/task', { text: 'Build a todo app' })).status, 201);
+});
+
+test('POST /way decides how to work on a task', async () => {
+  const seen = [];
+  const { room, call } = await boot({ probe: async id => ({ state: id === 'codex' ? 'offline' : 'ready' }), respond: c => {
+    seen.push(c);
+    return { text: json({ way: 'team', why: 'Two parts.', parts: ['Page', 'API'] }) };
+  } });
+  try {
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const ask = async text => { const res = await call('POST', '/way', { text }); return [res.status, await res.json()]; };
+    assert.deepEqual(await ask('Build a shop'), [200, { way: 'team', text: 'Build a shop', why: 'Two parts.', parts: ['Page', 'API'] }]);
+    assert.deepEqual([seen.length, seen[0].agent, seen[0].mode], [1, 'claude', 'read']);
+    assert.equal((await ask('Debate this: REST or GraphQL?'))[1].way, 'debate');
+    assert.equal(seen.length, 1);
+    assert.equal((await ask('work as a team'))[0], 400);
+    assert.equal((await ask(' '))[0], 400);
+  } finally { await room.close(); }
 });
 
 test('ASCEND_ROOM_IDLE_MS 0 turns the idle exit off', () => {

@@ -32,11 +32,13 @@ function cleanWear(value, setIds) {
   return Object.keys(wear).length ? wear : undefined;
 }
 
-export function validateRoles(v, setIds = []) {
+// agents: the AIs this session can use.
+export function validateRoles(v, setIds = [], agents = AGENT_IDS) {
+  const isAgent = value => agents.includes(value);
   if (!v || typeof v !== 'object' || Array.isArray(v)) return fail('Roles must be an object.');
-  if (!isAgent(v.orchestrator)) return fail('orchestrator must be one of codex, claude, agy.');
+  if (!isAgent(v.orchestrator)) return fail(`orchestrator must be one of ${agents.join(', ')}.`);
   if (!Array.isArray(v.coders) || v.coders.length === 0 || !v.coders.every(isAgent) || new Set(v.coders).size !== v.coders.length) {
-    return fail('coders must be a non-empty list of distinct agents (codex, claude, agy).');
+    return fail(`coders must be a non-empty list of distinct agents (${agents.join(', ')}).`);
   }
   const reviewer = v.reviewer ?? null;
   if (reviewer !== null && !isAgent(reviewer)) return fail('reviewer must be an agent id or null.');

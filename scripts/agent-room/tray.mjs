@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJson } from './store.mjs';
+import { wayByRule } from './way.mjs';
 import { AGENT_COLORS, AGENT_NAMES, graphicFor, roomScene, tvStatus } from './tv-words.mjs';
 
 // What the desktop launcher's tray remote shows: the three TVs in the room's own words, who leads, and today's sessions
@@ -58,8 +59,15 @@ export function todayFor(id, sessions, nowMs) {
     .map(s => ({ id: s.id, headline: `${OUTCOMES[s.stage] ?? 'RUNNING'} · ${ageOf(nowMs - Date.parse(s.createdAt))} ago`, sub: s.title }));
 }
 
-// A new session from one line of text: a feature build of a new project named after its first words.
-export function defaultTask(text) {
+// A new session from one line of text, in the way its own words ask for. folders: where a debate can read.
+export function defaultTask(text, folders = []) {
+  const said = wayByRule(text);
+  if (said?.way === 'debate') return { mode: 'debate', question: said.text, folder: folders[0] };
+  return { ...newBuild(said?.text ?? text), ...(said ? { way: said.way } : {}) };
+}
+
+// A feature build of a new project named after the first words of its task.
+export function newBuild(text) {
   const project = String(text).toLowerCase().split(/\s+/).map(w => w.replace(/[^a-z0-9-]/g, '')).filter(Boolean).slice(0, 3).join('-').slice(0, 40);
   return { template: 'feature', project: project || 'task', task: text };
 }

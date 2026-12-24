@@ -268,7 +268,7 @@ try {
                 try{
                     if($e.Error){
                         $body=try{(New-Object IO.StreamReader($e.Error.Response.GetResponseStream())).ReadToEnd()|ConvertFrom-Json}catch{$null}
-                        $message=if($body -and $body.error -eq 'AGENTS_NOT_READY'){$names=@([regex]::Matches([string]$body.message,'codex|claude|agy')|ForEach-Object{$script:TrayNames[$_.Value]});"Not ready yet: $($names -join ', ')."}elseif($body -and $body.message){[string]$body.message}else{"The agent room didn't answer."}
+                        $message=if($body -and $body.message){[string]$body.message}else{"The agent room didn't answer."}
                         $remote.FindName('TaskHint').Text=$message
                     } else {
                         $reply=$e.Result|ConvertFrom-Json
