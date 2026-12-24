@@ -268,14 +268,25 @@ function gitBytes(dir, args) {
   return result.stdout;
 }
 
+// The files of a commit and their sizes. Git keeps a commit for a while after its branch is gone, so a refused try can still be read.
+export function treeAt(dir, commit) {
+  return new Map(git(dir, ['--no-optional-locks', 'ls-tree', '-r', '-l', '-z', commit]).split('\0').filter(Boolean)
+    .map(line => { const [meta, path] = line.split('\t'); return [path, Number(meta.trim().split(/\s+/)[3])]; }));
+}
+
+export const blobAt = (dir, commit, path) => gitBytes(dir, ['show', `${commit}:${path}`]);
+export const archiveAt = (dir, commit) => gitBytes(dir, ['archive', '--format=zip', commit]);
+// A diff that git apply takes, pictures included.
+export const patchOf = (dir, base, commit) => gitBytes(dir, ['diff', '--binary', '--full-index', '--no-renames', '--no-ext-diff', '--no-color', base, commit, '--']);
+export const changedBetween = (dir, base, commit) => git(dir, ['diff', '--name-only', '--no-renames', '-z', base, commit, '--']).split('\0').filter(Boolean);
+
 const STATUS = { A: 'added', M: 'changed', D: 'deleted', T: 'changed' };
 const MAX_PRODUCED = 500;
 
 // What a session's commits added, changed or deleted since base, with each file's size at HEAD (null when deleted).
 export function producedFiles(dir, base) {
   const parts = git(dir, ['--no-optional-locks', 'diff', '--name-status', '--no-renames', '-z', `${base}..HEAD`, '--']).split('\0').filter(Boolean);
-  const sizes = new Map(git(dir, ['--no-optional-locks', 'ls-tree', '-r', '-l', '-z', 'HEAD']).split('\0').filter(Boolean)
-    .map(line => { const [meta, path] = line.split('\t'); return [path, Number(meta.trim().split(/\s+/)[3])]; }));
+  const sizes = treeAt(dir, 'HEAD');
   const files = [];
   for (let i = 0; i + 1 < parts.length; i += 2) {
     const status = STATUS[parts[i][0]] ?? 'changed';

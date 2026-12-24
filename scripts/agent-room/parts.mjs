@@ -28,7 +28,7 @@ export function cleanOwns(value) {
 }
 
 // Windows does not tell upper and lower case apart in file names, so neither does this.
-function covers(owner, path) {
+export function covers(owner, path) {
   const [o, p] = [owner.toLowerCase(), path.toLowerCase()];
   return o === '.' || p === o || p.startsWith(`${o}/`);
 }

@@ -12,6 +12,8 @@ import { NowCard } from "./now-card";
 import { DeckCanvas } from "./deck/DeckCanvas";
 import { deckView, freshPulses, latestSeq, type DeckPulse, type DeckView } from "./deck/deck-view";
 import { Inspector, LimitsCard, RoomSidebar, SessionCard, TopBar, TranscriptDrawer, type HistoryItem } from "./room-frame";
+import { EndedCard } from "./trouble-card";
+import { againDraft } from "./trouble-view";
 import { BriefComposer, BriefSettings, GateBar, offlineReason, RoomOffline, SideSection, TaskBoard, Transcript, useBrief, VerdictPanel, WorktreeCleanup } from "./room-parts";
 import { RoleSets } from "./role-sets";
 import { TeamBoard } from "./team-board";
@@ -214,6 +216,7 @@ export default function RoomPage() {
                 : <DeckCanvas view={view} pulses={isLive ? pulses : []} selected={selected} onSelect={setSelected}
                     onTask={() => document.querySelector<HTMLTextAreaElement>(".room-center-foot textarea")?.focus()} />}
             {team && <TeamBoard session={team} />}
+            {session && <EndedCard key={`${session.id}-${session.wentWrong?.trouble.n}`} session={session} onAgain={hint => { brief.fill(againDraft(session.task, hint), session.repo?.dir ?? ""); newSession(); }} />}
             {team && isLive && <GateBar session={team} act={act} />}
             {session && <Transcript messages={messages.slice(-80)} />}
             {session && isLive && !team && <GateBar session={session} act={act} />}

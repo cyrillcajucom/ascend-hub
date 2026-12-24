@@ -61,6 +61,17 @@ test('the proof holds the failing lines and the files behind them, with who wrot
   assert.deepEqual(found.map(f => [f.path, f.task]), [['src/scene/scene.test.js', 2], ['src/shared/planets.js', 1], ['src/scene/size.ts', 2]]);
 });
 
+test('the counts of a Node test run do not bury what went wrong', () => {
+  const counts = ['tests 1', 'suites 0', 'pass 0', 'fail 1', 'duration_ms 12.5'];
+  assert.deepEqual(failingLines(['✖ has a size', ...counts.map(c => `ℹ ${c}`), ...counts.map(c => `# ${c}`), '  radius is NaN', 'fail 1 of my own'].join('\n')), ['✖ has a size', '  radius is NaN', 'fail 1 of my own']);
+});
+
+test('the mistake can be two imports away from the test that failed', () => {
+  const files = { 'a.test.js': "import './index.js';", 'index.js': "import { size } from './shared.js';\nimport './a.test.js';", 'shared.js': 'export const radius = 4;' };
+  const { files: found } = proof({ output: 'Error at a.test.js:1:1', read: path => files[path] ?? null, writerOf: () => null });
+  assert.deepEqual(found.map(f => f.path), ['a.test.js', 'index.js', 'shared.js']);
+});
+
 test('Windows paths, file addresses, colours and Python imports are read; a file outside the project never is', () => {
   const root = 'D:\\my builds\\app';
   const asked = [];

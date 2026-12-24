@@ -10,6 +10,7 @@ import { DeskChat } from './brain-chat.mjs';
 import { deskRoute } from './brain-routes.mjs';
 import { Brain, EXECUTIVE } from './brain.mjs';
 import { Briefs } from './briefs.mjs';
+import { cleanWhy, keepCase, shown } from './cases.mjs';
 import { connectorList } from './connectors.mjs';
 import { AGENT_IDS } from './parse.mjs';
 import { listDebateFolders, listRepos, resolveRepo, roomDataDir, roomError } from './paths.mjs';
@@ -176,10 +177,10 @@ function readSession(dataDir, id) {
   // Sessions stopped before stop() reset its task still say "running" on disk; a finished session runs nothing.
   const plan = state.plan && TERMINAL.has(state.stage)
     ? { ...state.plan, tasks: state.plan.tasks.map(t => (['running', 'review', 'built', 'waiting'].includes(t.status) ? { ...t, status: 'pending' } : t)) } : state.plan;
-  return { ...state, plan, active: null, attention: null, transcript: readJsonLines(join(dir, 'transcript.jsonl')).slice(-200) };
+  return { ...shown({ ...state, plan }, dataDir), active: null, attention: null, transcript: readJsonLines(join(dir, 'transcript.jsonl')).slice(-200) };
 }
 
-const STATUS_FOR = { SKILL_SCAN: 409, SKILL_EXISTS: 409, BODY_TOO_LARGE: 413, PROJECT_EXISTS: 409, SKILL_PICK: 409, SKILL_FETCH_FAILED: 502, GITHUB_FAILED: 502, REVIEW_POSTED: 409,
+const STATUS_FOR = { SKILL_SCAN: 409, SKILL_EXISTS: 409, BODY_TOO_LARGE: 413, PROJECT_EXISTS: 409, SKILL_PICK: 409, SKILL_FETCH_FAILED: 502, GITHUB_FAILED: 502, REVIEW_POSTED: 409, WHY_NOT_NOW: 409, NOTHING_WENT_WRONG: 409, CASE_GONE: 409,
   PATH_UNKNOWN: 404, ACTION_UNKNOWN: 404, PATH_ARCHIVED: 409, PATH_BUSY: 409, NOTES_CHANGED: 409, PATH_NOT_ARCHIVED: 409, PATH_HAS_CHILDREN: 409, NOTE_GONE: 409, NOTHING_TO_RETRY: 409, QUESTION_CLOSED: 409, ACTION_CLOSED: 409,
   TASK_UNKNOWN: 404, REMINDER_UNKNOWN: 404, ENTRY_UNKNOWN: 404, PATH_FIXED: 409, TRACKER_UNAVAILABLE: 409, TASKS_UNREADABLE: 409, REMINDERS_UNREADABLE: 409 };
 
@@ -486,6 +487,21 @@ export async function startRoomServer({ dataDir, settings, runTurn: runCli = rea
       if (past) {
         const view = session?.state.id === past[1] ? session.view() : readSession(dataDir, past[1]);
         return view ? send(200, { session: view }) : send(404, { error: 'NO_SESSION' });
+      }
+      const wrong = req.method === 'POST' && /^\/sessions\/([^/]+)\/(why|case)$/.exec(new URL(req.url, 'http://room').pathname);
+      if (wrong) {
+        const [, id, what] = wrong;
+        if (!SESSION_ID.test(id)) throw roomError('SESSION_ID_INVALID');
+        const live = session?.state.id === id ? session : null;
+        const dir = join(dataDir, 'sessions', id);
+        const state = live?.state ?? readJson(join(dir, 'state.json'));
+        if (!state) return send(404, { error: 'NO_SESSION' });
+        if (what === 'case') return send(201, { case: keepCase({ dataDir, dir, state }) });
+        if (live) live.setWhy(body?.text);
+        else writeJsonAtomic(join(dir, 'state.json'), Object.assign(state, { why: cleanWhy(state.stage, body?.text) }));
+        // A case that was kept before the owner said why gets the reason too.
+        if (shown(state, dataDir).wentWrong?.kept) keepCase({ dataDir, dir, state });
+        return send(200, { why: state.why });
       }
       if (route === 'GET /worktrees') return send(200, { worktrees: leftoverWorktrees(dataDir) });
       if (route === 'POST /worktrees/clean') {

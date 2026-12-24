@@ -48,8 +48,8 @@ const OPENING = { codex: id => ({ type: 'thread.started', thread_id: id }), clau
 export const part = (title, assignee, owns, extra = {}) => ({ title, assignee, description: `about ${title}`, owns, ...extra });
 
 // A team of Claude and Codex with a plan by Antigravity, from the owner's approval on. build(call, id, { session, builds }) answers for part id;
-// look(call) gives a second look's verdict, or { reply } for anything else; answer(call) answers another part's question. Without wait it returns while the parts run.
-export async function runTeam(tasks, build, { look = () => ({ verdict: 'ok' }), answer = () => ({ text: 'ok' }), arbiter = () => ({ text: 'could not' }), change, quotaOf, wait = true, ...body } = {}) {
+// look(call) gives a second look's verdict, or { reply } for anything else; answer(call) answers another part's question; guess(call) says why a check failed. Without wait it returns while the parts run.
+export async function runTeam(tasks, build, { look = () => ({ verdict: 'ok' }), answer = () => ({ text: 'ok' }), arbiter = () => ({ text: 'could not' }), guess = () => ({ ok: false }), change, quotaOf, wait = true, ...body } = {}) {
   const { dataDir, buildsRoot } = tempRoom();
   const calls = [];
   const run = { calls, builds: [] };
@@ -62,6 +62,7 @@ export async function runTeam(tasks, build, { look = () => ({ verdict: 'ok' }), 
     }
     if (c.stage === 'answer') return answer(c);
     if (c.stage === 'arbiter') return arbiter(c);
+    if (!c.stage) return guess(c);
     if (c.stage !== 'build') throw new Error(c.stage);
     run.builds.push(c);
     c.emit(OPENING[c.agent](`talk-${calls.length}`));

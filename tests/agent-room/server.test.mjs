@@ -325,3 +325,36 @@ test('an answer reaches the team\'s question over the API, once', async () => {
     await room.close();
   }
 });
+
+test('what went wrong: a past session keeps its card, takes the owner\'s reason and can become a test case', async t => {
+  const { room, call, dataDir } = await boot({ respond: ({ stage, agent }) => {
+    if (stage === 'plan') return { text: json({ tasks: [{ title: 'A', assignee: 'claude', description: 'd' }] }) };
+    return stage === 'build' ? { text: 'ok', files: { 'a.txt': agent } } : { text: 'Done.' };
+  } });
+  t.after(() => room.close());
+  const { session } = await (await call('POST', '/sessions', { project: 'p', task: 't', roles: ROLES })).json();
+  const at = async stage => { for (let i = 0; i < 200; i++) { const { session: s } = await (await call('GET', `/sessions/${session.id}`)).json(); if (s.stage === stage) return s; await new Promise(r => setTimeout(r, 25)); } throw new Error(stage); };
+  await at('gate-plan');
+  await call('POST', '/sessions/current/gate', { gate: 'plan', decision: 'approve' });
+  await at('gate-result');
+  assert.equal((await call('POST', `/sessions/${session.id}/why`, { text: 'x' })).status, 409);
+  await call('POST', '/sessions/current/gate', { gate: 'result', decision: 'reject' });
+  await at('rejected');
+  assert.equal((await call('POST', `/sessions/${session.id}/why`, { text: 'Wrong colours' })).status, 200);
+  assert.equal((await at('rejected')).why, 'Wrong colours');
+  // Another session takes its place, and it becomes a past one.
+  const next = await (await call('POST', '/sessions', { project: 'q', task: 't', roles: ROLES })).json();
+  assert.notEqual(next.session.id, session.id);
+  assert.equal((await call('POST', `/sessions/${session.id}/why`, { text: 'Too slow' })).status, 200);
+  const past = await at('rejected');
+  assert.equal(past.why, 'Too slow');
+  assert.equal(past.wentWrong.title, 'You rejected the result');
+  assert.equal(past.troubles, undefined);
+  const kept = await call('POST', `/sessions/${session.id}/case`);
+  assert.equal(kept.status, 201);
+  const { case: saved } = await kept.json();
+  assert.equal(JSON.parse(readFileSync(join(dataDir, 'cases', saved.id, 'case.json'), 'utf8')).why, 'Too slow');
+  assert.equal((await at('rejected')).wentWrong.kept, saved.id);
+  assert.equal((await call('POST', '/sessions/1-aaaaaa/case')).status, 404);
+  assert.equal((await call('POST', '/sessions/..%2f..%2fx/case')).status, 400);
+});

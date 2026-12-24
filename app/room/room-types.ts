@@ -71,7 +71,7 @@ export type SessionView = {
   // What every AI picked in a debate that ended early.
   agreed?: string | null;
   // retryAt: when a rate-limit pause resumes by itself (null once it waits for the owner).
-  pause: { reason: string; at: string; kind?: "turns" | "minutes" | "rounds" | "baseline" | "guard" | "rate-limit" | "question" | "strays" | "stuck" | "nothing-ready"; files?: string[]; task?: number; agent?: AgentId; retryAt?: string | null } | null;
+  pause: { reason: string; at: string; kind?: "turns" | "minutes" | "rounds" | "baseline" | "guard" | "rate-limit" | "question" | "strays" | "stuck" | "nothing-ready" | "rewind"; files?: string[]; task?: number; agent?: AgentId; retryAt?: string | null } | null;
   limits?: { minutes: number; turns: number; rounds: number };
   template?: "feature" | "bugfix" | "refactor";
   models?: Partial<Record<AgentId, string>>;
@@ -90,6 +90,9 @@ export type SessionView = {
   lint?: string | null;
   coverage?: string | null;
   checkRuns?: CheckRun[];
+  wentWrong?: WentWrong | null;
+  // What the owner said was wrong with a session they rejected or stopped.
+  why?: string | null;
   ownerNotes?: { at: string; text: string }[];
   raceGate?: boolean;
   keepGoing?: boolean;
@@ -115,6 +118,18 @@ export function rolesOf(agent: AgentId, roles: Roles | null): string[] {
     roles.reviewer === agent ? "reviewer" : null,
   ].filter((role): role is string => role !== null);
 }
+
+// The step that broke (scripts/agent-room/trouble.mjs), with what the checks said and the files behind it. guess: what a small
+// model thinks, task 0 for "no task is wrong"; thinking: who is still at it. kept: the test case made of it.
+export type WentWrong = {
+  title: string;
+  trouble: { n: number; at: string; kind: string; task?: number; agent?: AgentId; why: string };
+  proof: { lines: string[]; files: { path: string; task: number | null }[] };
+  guess: { task: number; cause: string; hint: string; by: AgentId } | null;
+  thinking: AgentId | null;
+  keepable: boolean;
+  kept: string | null;
+};
 
 // One run of the session's check command; its full output is read on demand.
 export type CheckRun = { n: number; at: string; label: string; command: string; ok: boolean; code: number | null; ms: number; chars: number };

@@ -21,6 +21,7 @@ import { inlineSummary } from "./markdown-parse";
 import { DiffView } from "./workflow-panel";
 import { ProducedFiles } from "./produced-files";
 import { SkillProposal } from "./skill-proposal";
+import { TroubleCard } from "./trouble-card";
 import { chatLines, previewLines } from "./team-view";
 import { projectName } from "../../scripts/agent-room/project-name.mjs";
 import { coderHint } from "./scorecard-view";
@@ -780,17 +781,26 @@ function PausePanel({ session, act }: { session: SessionView; act: Act }) {
       </div>
     );
   }
+  const wrong = session.wentWrong;
+  const choices = (text: string) => {
+    const hint = text.trim() ? { hint: text.trim() } : {};
+    return (
+      <>
+        <Button size="sm" onClick={() => act(RESUME, { action: "retry", ...hint })}>{text.trim() ? "Retry with this hint" : "Retry"}</Button>
+        {session.stage === "build" && coders.length > 0 && (
+          <>
+            <AgentSelect label="Reassign to" value={agent} options={coders} onChange={setAgent} />
+            <Button size="sm" variant="neutral" onClick={() => act(RESUME, { action: "reassign", agent, ...hint })}>Reassign</Button>
+          </>
+        )}
+        <Button size="sm" variant="danger" onClick={() => act(RESUME, { action: "stop" })}>Stop</Button>
+      </>
+    );
+  };
   return (
-    <div className="agent-room-gate" role="alert">
-      <p>Paused: {session.pause?.reason}</p>
-      <Button size="sm" onClick={() => act(RESUME, { action: "retry" })}>Retry</Button>
-      {session.stage === "build" && coders.length > 0 && (
-        <>
-          <AgentSelect label="Reassign to" value={agent} options={coders} onChange={setAgent} />
-          <Button size="sm" variant="neutral" onClick={() => act(RESUME, { action: "reassign", agent })}>Reassign</Button>
-        </>
-      )}
-      <Button size="sm" variant="danger" onClick={() => act(RESUME, { action: "stop" })}>Stop</Button>
+    <div className="agent-room-gate">
+      <p role="alert">Paused: {session.pause?.reason}</p>
+      {wrong ? <TroubleCard key={wrong.trouble.n} wrong={wrong} session={session}>{choices}</TroubleCard> : choices("")}
     </div>
   );
 }

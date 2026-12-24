@@ -7,7 +7,7 @@ import { conversationId, errorText, RATE_LIMITED, shellCommands, skillReads, sub
 import { dangerousCommand } from './guard.mjs';
 import { AGENT_IDS, extractJsonBlock, isReady, readPick, samePick, validateJudge, validatePlan, validateProgress, validateReassign, validateRoles, validateVerdict } from './parse.mjs';
 import { PROJECT_NAME, freeName, resolveDebateFolder, resolveProjectDir, resolveRepo, roomError } from './paths.mjs';
-import { branchDiff, commitAll, commitDiff, createProject, createWorktree, suggestCheck, deleteBranch, excludeFromGit, fastForward, finishWorktree, githubItem, headCommit, lastCommitDiff, linkDependencies, openPullRequest, postPrReview, renderPlan, resetTo, rollback, rootCommit, runCheck, workingDiff, coveragePercent, trackedFiles } from './project.mjs';
+import { branchDiff, commitAll, commitDiff, createProject, patchOf, createWorktree, suggestCheck, deleteBranch, excludeFromGit, fastForward, finishWorktree, githubItem, headCommit, lastCommitDiff, linkDependencies, openPullRequest, postPrReview, renderPlan, resetTo, rollback, rootCommit, runCheck, workingDiff, coveragePercent, trackedFiles } from './project.mjs';
 import { projectName } from './project-name.mjs';
 import { AGENT_NAMES, buildPrompt } from './prompts.mjs';
 import { attention, GATES, names } from './attention.mjs';
@@ -16,7 +16,9 @@ import { addNotes, memoryKey, readMemory, splitProposal } from './memory.mjs';
 import { claudeQuota, fullness, latestCodexQuota, NEAR_FULL, retryTime } from './quota.mjs';
 import { activeRoleSets, installSkills } from './skills.mjs';
 import { recordOffers, recordRead } from './skill-usage.mjs';
+import { cleanWhy, evidence, REJECTED, shown } from './cases.mjs';
 import { attachmentLines, cleanAttachments, copyAttachments, saveAttachments, taskReferences } from './attachments.mjs';
+import { agentOrder, withModel } from './models.mjs';
 import { DEFAULT_TEAM, MAX_TEAM } from './parts.mjs';
 import { pastTurns, previewOf } from './estimate.mjs';
 import { dropParts, handOver, runPool, settle } from './pool.mjs';
@@ -26,7 +28,7 @@ import { rolesForWay } from './way.mjs';
 import { MAX_WRONG, newCode, phoneChoices } from './phone.mjs';
 import { capturePreview, findBrowser, liveScreen, validatePreview } from './preview.mjs';
 import { appendJsonLine, readJson, readJsonLines, writeJsonAtomic } from './store.mjs';
-import { addTrouble, dropTroubles, settleTroubles, TURN_KINDS } from './trouble.mjs';
+import { addTrouble, cardOf, dropTroubles, failingLines, GUESSED, guessPrompt, readGuess, settleTroubles, suspects, TURN_KINDS } from './trouble.mjs';
 
 export const TERMINAL = new Set(['done', 'rejected', 'stopped']);
 
@@ -114,6 +116,7 @@ export class RoomSession {
     this.lastQuota = {};
     this.retryTimer = null;
     this.limited = {}; // agent -> how often in a row it was refused
+    this.guessing = null; // { n, agent, controller } while a small model thinks about problem n
     this.loop = null;
     this.lastSave = 0;
     this.startLabels = new Map();
@@ -409,7 +412,71 @@ export class RoomSession {
     return { id, mode, project, stage, pause, active, roles };
   }
 
-  view() { return { ...this.state, attention: attention(this.state, this.transcript), transcript: this.transcript.slice(-200) }; }
+  view() { return { ...shown(this.state, this.dataDir, this.guessing), attention: attention(this.state, this.transcript), transcript: this.transcript.slice(-200) }; }
+
+  // Gets the card "What went wrong" ready: the proof is read at once; then a small model may say what it thinks, while the owner already reads and decides.
+  explain({ guess = true } = {}) {
+    const { state } = this;
+    const trouble = cardOf(state)?.trouble;
+    if (!trouble || state.evidence?.n === trouble.n) return;
+    let found = { lines: [], files: [] };
+    try { found = evidence({ dir: this.dir, state, trouble }); } catch { /* the card shows what is known */ }
+    state.evidence = { n: trouble.n, lines: found.lines, files: found.files.map(({ path, task }) => ({ path, task })) };
+    if (guess && trouble.task && GUESSED.includes(trouble.kind)) this.guessed = this.guess(trouble, found).catch(() => {});
+  }
+
+  // One guess for each problem, by the first AI of this session that answers. It counts in the usage but never as a turn, so it cannot pause anything.
+  async guess(trouble, { lines, files }) {
+    const { state, settings } = this;
+    const { tasks } = state.plan;
+    const command = state.checkRuns?.find(r => r.n === trouble.run)?.command;
+    const prompt = guessPrompt({ tasks, failing: trouble.task, command, why: trouble.why, lines, files });
+    const mine = { n: trouble.n, agent: null, controller: new AbortController() };
+    this.guessing = mine;
+    try {
+      for (const agent of agentOrder('quick', settings.models, this.agents.filter(a => !this.resting(a)), { quotaOf: this.quotaOf })) {
+        mine.agent = agent;
+        const { ok, text, usage } = await this.askSmall(agent, prompt, mine.controller);
+        if (this.guessing !== mine) return;
+        this.addUsage(agent, usage);
+        if (!ok) continue;
+        const guess = readGuess(text, suspects(tasks, trouble.task).map(t => t.id));
+        if (guess) state.evidence.guess = { ...guess, by: agent };
+        return;
+      }
+    } finally {
+      if (this.guessing === mine) {
+        this.guessing = null;
+        this.save();
+      }
+    }
+  }
+
+  // The owner went on: a guess that comes later is for nobody.
+  dropGuess() {
+    const { guessing } = this;
+    this.guessing = null;
+    guessing?.controller.abort();
+  }
+
+  // One short reading turn by the AI's small model, in the Desk's empty folder: everything it needs is in the prompt.
+  async askSmall(agent, prompt, controller) {
+    const cwd = join(this.settings.buildsRoot, '.desk');
+    mkdirSync(cwd, { recursive: true });
+    const outFile = join(this.dir, `guess-${randomBytes(4).toString('hex')}.txt`);
+    const record = { usage: null, reads: new Set(), errors: [], conversation: null };
+    const onEvent = event => {
+      this.onAgentEvent(agent, event, record);
+      if (shellCommands(agent, event).some(c => dangerousCommand(c, cwd))) controller.abort();
+    };
+    const invocation = buildInvocation(agent, 'read', prompt, { cwd, settings: withModel(this.settings, agent, this.settings.models.quick[agent]), outFile, subagents: false, chat: { files: false } });
+    try {
+      const { ok, text } = await this.runTurn(invocation, { cwd, timeoutMs: this.settings.timeouts.chat, signal: controller.signal, onEvent });
+      return { ok, text, usage: record.usage };
+    } finally {
+      rmSync(outFile, { force: true });
+    }
+  }
 
   // Sub-agent progress only updates the CRT (saved at most once a second); start and finish also go to the transcript.
   // record: what this one turn used, read, reported as errors and can be continued with; two turns of an AI may run at once.
@@ -473,15 +540,20 @@ export class RoomSession {
     const state = this.state;
     state.turns = (state.turns ?? 0) + 1;
     state.workMs = (state.workMs ?? 0) + durationMs;
-    const total = ((state.usage ??= {})[agent] ??= { turns: 0, tokens: 0, costUsd: 0 });
-    total.turns += 1;
+    this.addUsage(agent, usage).turns += 1;
+  }
+
+  addUsage(agent, usage) {
+    const total = ((this.state.usage ??= {})[agent] ??= { turns: 0, tokens: 0, costUsd: 0 });
     total.tokens += usage?.tokens ?? 0;
     total.costUsd += usage?.costUsd ?? 0;
+    return total;
   }
 
   pauseWith(reason, extra = {}) {
     this.state.pause = { reason, at: new Date().toISOString(), ...extra };
     this.say('room', `Paused: ${reason}`);
+    this.explain();
     this.save();
   }
 
@@ -1012,16 +1084,16 @@ export class RoomSession {
     const started = new Date().toISOString();
     const { log, ...result } = await runCheck(dir, command, { timeoutMs: this.settings.timeouts?.check ?? 900_000, signal: controller.signal });
     this.controllers.delete(controller);
-    const run = this.recordCheck(label, command, started, result, log);
+    const run = this.recordCheck(label, command, dir, started, result, log);
     return this.state.stage === 'stopped' ? null : { ...result, run };
   }
 
-  recordCheck(label, command, at, { ok, code, ms }, log) {
+  recordCheck(label, command, dir, at, { ok, code, ms }, log) {
     const runs = (this.state.checkRuns ??= []);
     const n = runs.length + 1;
     mkdirSync(join(this.dir, 'checks'), { recursive: true });
     writeFileSync(join(this.dir, 'checks', `${n}.log`), log, 'utf8');
-    runs.push({ n, at, label, command, ok, code, ms, chars: log.length });
+    runs.push({ n, at, label, command, dir, ok, code, ms, chars: log.length });
     this.save();
     return n;
   }
@@ -1191,7 +1263,8 @@ export class RoomSession {
   // The one place for a refused try. commit and base: the work that was refused and where the task began.
   noteFailure(task, reason, { kind, run, files, commit = kind === 'empty' ? null : task.commit, base = task.before }) {
     const why = kind === 'checks' ? String(reason).split('\n')[0].replace(/:$/, '') : reason; // the output is in the run's own log
-    addTrouble(this.state, { kind, task: task.id, agent: task.assignee, why, run, files, commit, base: commit ? base : null });
+    const sign = kind === 'checks' ? failingLines(String(reason).split('\n').slice(1).join('\n'), 6).join(' ').replace(/\d+/g, '').slice(0, 300) : null;
+    addTrouble(this.state, { kind, task: task.id, agent: task.assignee, why, run, sign, files, commit, base: commit ? base : null });
     task.attempts += 1;
     task.passed = [];
     task.notes = reason;
@@ -1278,6 +1351,7 @@ export class RoomSession {
       if (hash) this.say('room', `Committed ${hash} "docs: summary".`);
     }
     this.state.stage = 'gate-result';
+    this.explain();
     this.save();
     this.say('room', 'Work finished. Waiting for the owner to accept or reject.');
   }
@@ -1340,6 +1414,7 @@ export class RoomSession {
       this.save();
       return this.kick();
     }
+    const refused = gate === 'result' && decision === 'reject' ? this.refusedWork() : null;
     if (gate === 'roles') {
       if (decision !== 'approve') throw roomError('DECISION_INVALID');
       if (roles !== undefined) {
@@ -1407,9 +1482,27 @@ export class RoomSession {
       this.keepNotes(decision, memory);
       this.say('room', `Owner ${decision === 'accept' ? 'accepted' : 'rejected'} the result.`);
     }
-    if (decision === 'reject') addTrouble(state, { kind: 'owner', why: 'You rejected the result.' });
+    if (refused) {
+      addTrouble(state, { kind: 'owner', why: 'You rejected the result.', ...refused });
+      this.dropGuess();
+      this.explain({ guess: false });
+    }
     this.save();
     return this.kick();
+  }
+
+  // What the owner rejects: from where to where. A branch is deleted with it, so its change is written down first.
+  // shortcut: with several repos only the main one is kept; write one diff for each if test cases for those are ever needed.
+  refusedWork() {
+    const { repo, projectDir } = this.state;
+    const work = { commit: headCommit(projectDir), base: repo?.base ?? rootCommit(projectDir) };
+    if (repo) writeFileSync(join(this.dir, REJECTED), patchOf(projectDir, work.base, work.commit));
+    return work;
+  }
+
+  setWhy(text) {
+    this.state.why = cleanWhy(this.state.stage, text);
+    this.save();
   }
 
   fullness(agent) {
@@ -1436,12 +1529,20 @@ export class RoomSession {
 
   // A note from the owner while the session runs: said in the chat, and kept (the last 5) in every later prompt.
   note(text) {
-    if (typeof text !== 'string' || !text.trim() || text.length > 1000) throw roomError('NOTE_INVALID', 'Write a note of up to 1,000 characters.');
+    const clean = this.noteText(text);
     if (TERMINAL.has(this.state.stage)) throw roomError('SESSION_ENDED');
-    const clean = text.replace(/\s+/g, ' ').trim();
-    this.state.ownerNotes = [...(this.state.ownerNotes ?? []), { at: new Date().toISOString(), text: clean }].slice(-5);
-    this.say('room', `Owner note: ${clean}`);
+    this.keepNote(clean);
     this.save();
+  }
+
+  noteText(text) {
+    if (typeof text !== 'string' || !text.trim() || text.length > 1000) throw roomError('NOTE_INVALID', 'Write a note of up to 1,000 characters.');
+    return text.replace(/\s+/g, ' ').trim();
+  }
+
+  keepNote(text) {
+    this.state.ownerNotes = [...(this.state.ownerNotes ?? []), { at: new Date().toISOString(), text }].slice(-5);
+    this.say('room', `Owner note: ${text}`);
   }
 
   // The owner's answer to a team's question; the part that asked goes on.
@@ -1471,10 +1572,11 @@ export class RoomSession {
     if (!['roles', 'plan', 'task'].includes(to)) throw roomError('REWIND_INVALID', 'Rewind to roles, plan or a task.');
     if (to === 'plan' && !state.roles) throw roomError('REWIND_INVALID', 'There are no roles yet.');
     if (to === 'task' && !state.plan?.tasks.some(t => t.id === id)) throw roomError('REWIND_INVALID', `There is no task ${id}.`);
+    this.dropGuess();
     // A team's other parts may still be at work: they are ended, and every copy goes.
     if (!state.team) return this.goBack(to, id);
     return dropParts(this).then(() => this.goBack(to, id)).catch(error => {
-      if (!TERMINAL.has(state.stage)) this.pauseWith(`Could not go back to ${to === 'task' ? `task ${id}` : `the ${to}`}: ${error.message}`);
+      if (!TERMINAL.has(state.stage)) this.pauseWith(`Could not go back to ${to === 'task' ? `task ${id}` : `the ${to}`}: ${error.message}`, { kind: 'rewind' });
     });
   }
 
@@ -1557,10 +1659,12 @@ export class RoomSession {
     this.say('room', `Saved ${memory.length} note${memory.length === 1 ? '' : 's'} to project memory (${kept.length} in total).`);
   }
 
-  resume({ action, agent } = {}) {
+  // hint: what the owner wants the AIs to do differently this time.
+  resume({ action, agent, hint } = {}) {
     const state = this.state;
     if (!state.pause || this.dropping) throw roomError('NOT_PAUSED');
     if (action === 'stop') return this.stop();
+    const words = given(hint) ? this.noteText(hint) : null;
     const { pause } = state;
     const asked = state.plan?.tasks.find(t => t.id === pause.task) ?? null;
     if (action === 'allow' && pause.kind !== 'strays') throw roomError('ACTION_INVALID');
@@ -1589,6 +1693,9 @@ export class RoomSession {
     }
     if (state.team && asked && action !== 'reassign') settle(this, asked, action, pause);
     if (pause.kind === 'rate-limit') state.resting = {};
+    if (cardOf(state)) state.seen = state.troubles.at(-1).n;
+    if (words) this.keepNote(words);
+    this.dropGuess();
     state.pause = null;
     this.save();
     return this.kick();
@@ -1596,6 +1703,7 @@ export class RoomSession {
 
   async stop() {
     if (TERMINAL.has(this.state.stage)) return;
+    this.dropGuess();
     this.state.stage = 'stopped';
     this.state.pause = null;
     clearTimeout(this.retryTimer);
@@ -1606,6 +1714,7 @@ export class RoomSession {
     await (this.state.team ? dropParts(this) : this.loop);
     // A task cut off mid-run never finished, so the board must not keep showing it as running.
     for (const task of this.state.plan?.tasks ?? []) if (task.status === 'running' || task.status === 'review') task.status = 'pending';
+    this.explain({ guess: false });
     this.save();
     // The session has stopped whatever happens next; a cleanup that fails is told, not thrown back at the owner.
     try {
