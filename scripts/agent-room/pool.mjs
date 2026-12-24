@@ -55,6 +55,7 @@ export function startable(session, busy) {
 export async function runPool(session) {
   const { state } = session;
   const running = new Map();
+  takeBack(session);
   for (;;) {
     if (session.canRun()) {
       const held = state.plan.tasks.find(t => t.held);
@@ -97,9 +98,11 @@ function openCopy(session, task) {
   const { state } = session;
   const { projectDir } = state;
   if (task.copy && existsSync(task.copy.dir)) return task.copy;
-  const dir = join(session.settings.buildsRoot, 'worktrees', `${basename(projectDir)}-t${task.id}`);
+  const place = join(session.settings.buildsRoot, 'worktrees', `${basename(projectDir)}-t${task.id}`);
   const branch = `room/par-${state.id.slice(-6)}-t${task.id}`;
-  try { finishWorktree(projectDir, dir, branch, null, 'reject'); } catch { /* nothing left over */ }
+  try { finishWorktree(projectDir, place, branch, null, 'reject'); } catch { /* nothing left over, or a program still holds the folder */ }
+  let dir = place;
+  for (let n = 2; existsSync(dir); n++) dir = `${place}-${n}`;
   const { base } = createWorktree(projectDir, dir, branch);
   task.copy = { dir, branch, base };
   session.save();
@@ -137,6 +140,7 @@ export async function dropParts(session) {
       if (unfinished(task)) task.status = 'pending';
       delete task.held;
     }
+    takeBack(session);
     for (const question of session.state.questions ?? []) if (!question.answer) Object.assign(question, { closed: true, waiting: undefined });
   } finally {
     session.dropping = false;
@@ -310,6 +314,20 @@ export function settle(session, task, action, { kind, files }) {
   else if (kind === 'stuck') Object.assign(task, { attempts: 0, rounds: 0 });
 }
 
+// Undoes the merge that nobody finished judging: it was refused, the session paused, or Hub was closed in it.
+function takeBack(session) {
+  const { projectDir, plan } = session.state;
+  for (const task of plan?.tasks ?? []) {
+    if (!task.landing) continue;
+    rollback(projectDir);
+    resetTo(projectDir, task.landing);
+    delete task.landing;
+    Object.assign(task, { commit: null, passed: [] });
+    // The project has the packages by now; the part still needs them.
+    if (task.copy && existsSync(task.copy.dir)) linkDependencies(projectDir, task.copy.dir);
+  }
+}
+
 // Merges one part as a single commit and checks the result, unless it is exactly what was checked in the copy. Any failure undoes this merge only.
 async function land(session, task) {
   const { state } = session;
@@ -317,11 +335,9 @@ async function land(session, task) {
   const { dir, branch } = task.copy;
   rollback(projectDir);
   const before = headCommit(projectDir);
-  const undo = () => {
-    resetTo(projectDir, before);
-    task.commit = null;
-    task.passed = [];
-  };
+  const undo = () => takeBack(session);
+  task.landing = before;
+  session.save();
   const refuse = reason => {
     undo();
     task.refresh = true;
@@ -350,6 +366,7 @@ async function land(session, task) {
   if (!review) return undo();
   if (!review.ok) return refuse(review.notes);
   state.landed = (state.landed ?? 0) + 1;
+  delete task.landing;
   Object.assign(task, { status: 'done', before, landed: state.landed, files: commitFiles(projectDir, before) });
   session.save();
   await dropCopy(session, task);

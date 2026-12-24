@@ -108,6 +108,19 @@ test('packages that a part installs in its copy are there for the parts after it
   assert.ok(has(session, 'node_modules/thing/index.js'), 'removing a copy does not reach into them');
 });
 
+test('packages stay with a part whose merge is refused', { timeout: 60_000 }, async () => {
+  let round = 0;
+  const { session } = await runTeam([part('Connections', 'claude', ['package.json'])], c => {
+    if (++round === 1) mkdirSync(join(c.cwd, 'node_modules/thing'), { recursive: true });
+    return { text: 'ok', files: { 'package.json': `{ "n": ${round} }` } };
+  }, {
+    check: node("process.exit(fs.existsSync('node_modules/thing') ? 0 : 1)"),
+    change: s => { s.state.roleSets = [{ id: 'security', name: 'Security', prompt: 'p', skills: [] }]; },
+    look: c => (/security reviewer/.test(c.prompt) && round === 1 ? { verdict: 'changes', notes: 'escape it' } : { verdict: 'ok' }),
+  });
+  assert.deepEqual([session.state.stage, round], ['gate-result', 2]);
+});
+
 test('a bad command is a failed try of that part only', { timeout: 60_000 }, async () => {
   let turns = 0;
   const { session } = await runTeam([part('A', 'claude', ['a/'])], c => {

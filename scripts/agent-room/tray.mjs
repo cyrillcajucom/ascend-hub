@@ -1,6 +1,5 @@
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { projectName } from './project-name.mjs';
 import { readJson } from './store.mjs';
 import { wayByRule } from './way.mjs';
 import { AGENT_COLORS, AGENT_NAMES, graphicFor, roomScene, turnOf, tvStatus } from './tv-words.mjs';
@@ -67,9 +66,9 @@ export function defaultTask(text, folders = []) {
   return { ...newBuild(said?.text ?? text), ...(said ? { way: said.way } : {}) };
 }
 
-// A feature build of a new project named after the first words of its task.
+// A feature build; a new project gets its name from its task.
 export function newBuild(text) {
-  return { template: 'feature', project: projectName(text), task: text };
+  return { template: 'feature', task: text };
 }
 
 // due: the Desk's reminders that are due.

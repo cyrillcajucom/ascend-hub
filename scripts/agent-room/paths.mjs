@@ -20,9 +20,16 @@ export function resolveProjectDir(buildsRoot, name, { allowExisting = false } = 
   if (dirname(dir) !== root) throw roomError('PROJECT_NAME_INVALID');
   if (existsSync(dir)) {
     if (lstatSync(dir).isSymbolicLink()) throw roomError('PROJECT_PATH_IS_LINK');
-    if (!allowExisting) throw roomError('PROJECT_EXISTS');
+    if (!allowExisting) throw roomError('PROJECT_EXISTS', `There is already a project named ${name}. Choose another name, or leave the name empty.`);
   }
   return dir;
+}
+
+// The name itself, or with -2, -3 and so on when there is a project with it.
+export function freeName(buildsRoot, name) {
+  let free = name;
+  for (let n = 2; existsSync(join(buildsRoot, free)); n++) free = `${name.slice(0, 36)}-${n}`;
+  return free;
 }
 
 export const samePath = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);

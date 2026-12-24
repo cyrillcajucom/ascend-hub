@@ -66,9 +66,8 @@ test('an agent counts the sessions it took part in', () => {
   assert.deepEqual(view({ sessions: [build, debate] }).today.claude.map(e => e.id), ['b', 'd']);
 });
 
-test('defaultTask names the project from the first words', () => {
-  assert.deepEqual(defaultTask('Build a todo app with tags'), { template: 'feature', project: 'build-a-todo', task: 'Build a todo app with tags' });
-  assert.equal(defaultTask('!!!').project, 'task');
+test('defaultTask leaves the name of the project to the session', () => {
+  assert.deepEqual(defaultTask('Build a todo app with tags'), { template: 'feature', task: 'Build a todo app with tags' });
 });
 
 test('a due reminder asks for the owner after a waiting session, with one notice for each moment', () => {

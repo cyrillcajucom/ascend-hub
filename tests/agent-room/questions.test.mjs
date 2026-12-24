@@ -23,6 +23,9 @@ test('a question is read from the last json block, and only a real one', () => {
   assert.match(read({ ask: 'x' }).error, /question/);
   assert.equal(read({ size: 3 }), null);
   assert.equal(readAsk('I changed ui/x.txt.', tasks, 1), null);
+  for (const broken of ['```json\n{"ask": {"to": 2, "question": "How\nbig?"}}\n```', '```json\n{"ask": {"to": 2, "question": "How big?",}}\n```', '```\n{"ask": {"to": 2, "question": "How big?"}}\n```', 'I need this: { "ask": {"to": 2, "question": "How big?"} }']) {
+    assert.match(readAsk(broken, tasks, 1).error, /could not be read/, broken);
+  }
 });
 
 test('a part asks another, gets an answer and goes on with its unfinished work', { timeout: 60_000 }, async () => {

@@ -6,8 +6,9 @@ import { chooseConnectors } from './connectors.mjs';
 import { conversationId, errorText, RATE_LIMITED, shellCommands, skillReads, subagentEvent, usageEvent } from './events.mjs';
 import { dangerousCommand } from './guard.mjs';
 import { AGENT_IDS, extractJsonBlock, isReady, readPick, samePick, validateJudge, validatePlan, validateProgress, validateReassign, validateRoles, validateVerdict } from './parse.mjs';
-import { PROJECT_NAME, resolveDebateFolder, resolveProjectDir, resolveRepo, roomError } from './paths.mjs';
+import { PROJECT_NAME, freeName, resolveDebateFolder, resolveProjectDir, resolveRepo, roomError } from './paths.mjs';
 import { branchDiff, commitAll, commitDiff, createProject, createWorktree, suggestCheck, deleteBranch, excludeFromGit, fastForward, finishWorktree, githubItem, headCommit, lastCommitDiff, linkDependencies, openPullRequest, postPrReview, renderPlan, resetTo, rollback, rootCommit, runCheck, workingDiff, coveragePercent, trackedFiles } from './project.mjs';
+import { projectName } from './project-name.mjs';
 import { AGENT_NAMES, buildPrompt } from './prompts.mjs';
 import { attention, GATES, names } from './attention.mjs';
 import { cleanLimits, DEFAULT_LIMITS, sessionLimitHit } from './limits.mjs';
@@ -122,7 +123,7 @@ export class RoomSession {
       if (given(body.attachments) && body.attachments.length) throw roomError('ATTACHMENTS_BUILD_ONLY', 'Attachments are for build sessions.');
       return RoomSession.createDebate({ dataDir, settings, runTurn, agents }, body);
     }
-    const { project, task, roles, repo, check } = body;
+    const { task, roles, repo, check } = body;
     const template = body.template ?? 'feature';
     if (!TEMPLATES.includes(template)) throw roomError('TEMPLATE_INVALID');
     if (template !== 'feature' && !(typeof check === 'string' && check.trim())) throw roomError('CHECK_REQUIRED', 'Bug fix and refactor sessions need a check command.');
@@ -148,6 +149,7 @@ export class RoomSession {
     if (issue && !given(repo)) throw roomError('ISSUE_NEEDS_REPO', 'Starting from a GitHub issue needs an existing repo.');
     const preview = validatePreview(body.preview);
     const uploads = cleanAttachments(body.attachments);
+    const project = given(body.project) ? body.project : given(repo) ? projectName(ownTask) : freeName(settings.buildsRoot, projectName(ownTask));
     const refs = taskReferences(ownTask);
     if ((refs.diff || refs.files.length) && !given(repo)) throw roomError('REFS_NEED_REPO', '@file and @diff point into an existing repo; pick one under Existing repo.');
     // The sets on now are the session's for good; switching one later never changes a running session.
@@ -714,7 +716,7 @@ export class RoomSession {
     if (pause?.kind !== 'rate-limit' || !pause.retryAt || TERMINAL.has(this.state.stage)) return;
     const wait = Math.min(Math.max(0, Date.parse(pause.retryAt) - Date.now()), 2 ** 31 - 1);
     this.retryTimer = setTimeout(() => {
-      if (this.state.pause !== pause) return;
+      if (this.state.pause !== pause || this.dropping) return;
       this.state.rateRetries = (this.state.rateRetries ?? 0) + 1;
       this.say('room', 'Retrying after the rate limit.');
       this.resume({ action: 'retry' });
@@ -1439,11 +1441,15 @@ export class RoomSession {
     if (to === 'plan' && !state.roles) throw roomError('REWIND_INVALID', 'There are no roles yet.');
     if (to === 'task' && !state.plan?.tasks.some(t => t.id === id)) throw roomError('REWIND_INVALID', `There is no task ${id}.`);
     // A team's other parts may still be at work: they are ended, and every copy goes.
-    return state.team ? dropParts(this).then(() => this.goBack(to, id)) : this.goBack(to, id);
+    if (!state.team) return this.goBack(to, id);
+    return dropParts(this).then(() => this.goBack(to, id)).catch(error => {
+      if (!TERMINAL.has(state.stage)) this.pauseWith(`Could not go back to ${to === 'task' ? `task ${id}` : `the ${to}`}: ${error.message}`);
+    });
   }
 
   goBack(to, id) {
     const state = this.state;
+    if (TERMINAL.has(state.stage)) return null; // stopped while the parts were being ended
     let label;
     if (to !== 'task') {
       state.stage = to;

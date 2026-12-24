@@ -25,7 +25,14 @@ test('the owner\'s own words decide without any AI', () => {
   assert.deepEqual([wayByRule('Rename the button, just do it').way, wayByRule('Rename the button, just do it').text], ['one', 'Rename the button']);
   assert.equal(wayByRule('Build a map site, work as a team, with a legend').text, 'Build a map site, with a legend');
   assert.equal(wayByRule('work as a team').text, '');
-  for (const text of ['Build a debate timer', 'Add a page for the team', 'Make it work for a team of five', 'Do not work as a team here', "Don't debate this", 'Debate this, then work as a team']) assert.equal(wayByRule(text), null, text);
+  assert.equal(wayByRule('Please work as a team to build a map site').text, 'build a map site');
+  assert.equal(wayByRule('Build this:\n- a map\n  - with a legend\n\nWork as a team.').text, 'Build this:\n- a map\n  - with a legend', 'the rest stays as typed');
+  assert.equal(wayByRule('Build this\nWork as a team.\n- a map\n- a legend').text, 'Build this\n- a map\n- a legend');
+  assert.equal(wayByRule('Work as a team\n- a map\n- a legend').text, '- a map\n- a legend');
+  assert.equal(wayByRule('Is it fast? Work as a team. Keep it small.').text, 'Is it fast? Keep it small.');
+  for (const text of ['Build a debate timer', 'Add a page for the team', 'Make it work for a team of five', 'Do not work as a team here', "Don't debate this", 'Debate this, then work as a team',
+    'Make a chess game with one AI opponent', "Build a forum where users can debate this week's news", "Debate this week's news", 'Fix the menu. You do not have to work as a team.',
+    'Put our slogan on the page: Just do it.', 'SQLite or a server? Debate this\n\nDECIDED IN A DEBATE:\nSQLite.']) assert.equal(wayByRule(text), null, text);
 });
 
 test('an AI decides the rest, and when none can, one AI is the safe start', async () => {
@@ -110,7 +117,7 @@ test('a debate with two AIs names two, and a missing judge is replaced', async (
 });
 
 test('the tray understands the same words', () => {
-  assert.deepEqual(defaultTask('Work as a team: build a map site'), { template: 'feature', project: 'build-a-map', task: 'build a map site', way: 'team' });
+  assert.deepEqual(defaultTask('Work as a team: build a map site'), { template: 'feature', task: 'build a map site', way: 'team' });
   assert.deepEqual(defaultTask('SQLite or Supabase? Debate this', ['D:\\code']), { mode: 'debate', question: 'SQLite or Supabase?', folder: 'D:\\code' });
 });
 

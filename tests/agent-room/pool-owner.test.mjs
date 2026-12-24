@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { RoomSession } from '../../scripts/agent-room/session.mjs';
-import { part, runTeam } from './helpers.mjs';
+import { fakeRunTurn, json, part, runTeam } from './helpers.mjs';
 
 const git = (dir, ...args) => spawnSync('git', args, { cwd: dir, encoding: 'utf8' }).stdout.trim();
 const tasksOf = session => session.state.plan.tasks;
@@ -122,6 +122,80 @@ test('going back to a part also redoes what was merged after it', { timeout: 60_
   await run.session.rewind({ to: 'task', task: 2 });
   assert.deepEqual([run.session.state.stage, run.builds.length], ['gate-result', 4]);
   assert.ok(has(run.session, 'a/x.txt') && has(run.session, 'b/x.txt'));
+});
+
+test('a merge that Hub was closed in is taken back and done again', { timeout: 60_000 }, async () => {
+  const check = `node -e "const fs = require('fs'); setTimeout(() => {}, fs.existsSync('a/x.txt') && fs.existsSync('b/x.txt') && fs.existsSync('../slow') ? 60000 : 0)"`;
+  const first = await runTeam([part('A', 'claude', ['a/']), part('B', 'codex', ['b/'])], async (c, id, { session }) => {
+    if (id === 2) await until(() => tasksOf(session)[0].status === 'done');
+    return { text: 'ok', files: { [`${'ab'[id - 1]}/x.txt`]: 'x' } };
+  }, { check, wait: false, change: s => writeFileSync(join(s.state.projectDir, '../slow'), '') });
+  const { projectDir } = first.session.state;
+  await until(() => first.session.state.checking?.label === 'task 2 after merging');
+  rmSync(join(projectDir, '../slow'));
+  const stages = [];
+  const session = RoomSession.load({ settings: first.settings, runTurn: fakeRunTurn(async c => {
+    stages.push(c.stage);
+    return { text: c.stage === 'review' ? json({ verdict: 'ok' }) : 'Nothing to change.' };
+  }) }, first.session.dir);
+  try {
+    await session.kick();
+    assert.equal(session.state.stage, 'gate-result');
+    assert.deepEqual(stages, ['finish'], 'what was built and looked at counts');
+    assert.equal(git(projectDir, 'log', '--format=%s').match(/task-2: B/g).length, 1);
+  } finally {
+    for (const controller of first.session.controllers) controller.abort();
+  }
+});
+
+// Part A is asked about while B works until it is ended, which takes a moment.
+const askedWhileWorking = () => runTeam([part('A', 'claude', ['a/']), part('B', 'codex', ['b/'])], (c, id) => (id === 1 ? { text: 'ok', files: { 'a/x.txt': 'x', 'b/no.txt': 'x' } }
+  : new Promise(resolve => c.signal.addEventListener('abort', () => setTimeout(() => resolve({ aborted: true }), 300)))), { wait: false, change: s => { s.state.plan.tasks[0].strays = 1; } });
+
+test('Stop while going back stops', { timeout: 60_000 }, async () => {
+  const { session, builds } = await askedWhileWorking();
+  await until(() => session.state.pause?.kind === 'strays' && builds.length === 2);
+  const back = session.rewind({ to: 'task', task: 1 });
+  await session.stop();
+  await back;
+  assert.deepEqual([session.state.stage, builds.length], ['stopped', 2]);
+});
+
+test('when going back fails the session says why and can go on', { timeout: 60_000 }, async () => {
+  const { session, builds } = await askedWhileWorking();
+  await until(() => session.state.pause?.kind === 'strays' && builds.length === 2);
+  const lock = join(session.state.projectDir, '.git/index.lock');
+  writeFileSync(lock, '');
+  await session.rewind({ to: 'task', task: 1 });
+  assert.match(session.state.pause.reason, /Could not go back to task 1: .*index\.lock/s);
+  rmSync(lock);
+  await session.stop();
+});
+
+test('a limit that ends while going back does not end the room', async () => {
+  const { session } = await runTeam([part('A', 'claude', ['a/'])], () => ({ text: 'ok', files: { 'a/x.txt': 'x' } }));
+  session.state.pause = { kind: 'rate-limit', retryAt: new Date().toISOString() };
+  session.dropping = true;
+  session.scheduleRetry();
+  await new Promise(r => setTimeout(r, 50));
+  assert.equal(session.state.pause.kind, 'rate-limit');
+});
+
+test('a program that still runs in a copy does not hold its part up', { timeout: 60_000 }, async () => {
+  let left;
+  const { session } = await runTeam([part('A', 'claude', ['a/'])], c => {
+    if (!left) left = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 50000)'], { cwd: c.cwd, stdio: 'ignore', windowsHide: true });
+    return { text: 'ok', files: { 'a/x.txt': 'x', ...(left.done ? {} : { 'b/no.txt': 'x' }) } };
+  }, { change: s => { s.state.plan.tasks[0].strays = 1; } });
+  try {
+    assert.equal(session.state.pause.kind, 'strays');
+    left.done = true;
+    await session.rewind({ to: 'task', task: 1 });
+    assert.equal(session.state.stage, 'gate-result');
+    assert.deepEqual(copiesLeft(session), ['', 1]);
+  } finally {
+    left.kill();
+  }
 });
 
 test('the changes of every running part are shown together', { timeout: 60_000 }, async () => {

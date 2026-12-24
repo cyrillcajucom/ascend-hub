@@ -281,10 +281,10 @@ test('a build or debate waits for a click and then joins the Agent Room\'s queue
   for (const n of [1, 2, 3, 4, 6]) assert.equal(act(executive, answer, n, 'accept').state, 'accepted');
   assert.deepEqual(started, [
     { mode: 'debate', question: 'Which database?', folder: 'D:\\code' },
-    { template: 'feature', project: 'add-a-dark', repo, task: 'Add a dark mode' },
-    { template: 'feature', project: 'a-tiny-timer', task: 'A tiny timer app' },
+    { template: 'feature', repo, task: 'Add a dark mode' },
+    { template: 'feature', task: 'A tiny timer app' },
     { mode: 'debate', question: 'Is it fast enough?', folder: repo },
-    { template: 'feature', project: 'a-map-site', task: 'A map site', way: 'team' },
+    { template: 'feature', task: 'A map site', way: 'team' },
   ]);
   settings.debateFolders = [];
   assert.match((await ask(executive, 'again')).actions[1].why, /Agent Room cannot build/);

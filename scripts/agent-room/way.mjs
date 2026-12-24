@@ -4,26 +4,34 @@ import { AGENT_IDS, extractJsonBlock } from './parse.mjs';
 // How a task is worked on: by one AI, as a debate that builds nothing, or by a team that builds parts at once.
 export const WAYS = ['one', 'debate', 'team'];
 
-const NOT = String.raw`(?<!\b(?:do not|don'?t|not|never)\s+)`;
+// Only words that stand on their own count, not a part of a sentence such as "a forum where users can debate this week's news".
+const alone = (phrase, end = '') => new RegExp(String.raw`(?:^|[.,;!?)\n]|\s[-–—]\s)\s*(?:(?:please|and|then|let'?s)\s+)*(?:${phrase})(?:\s*(?=$|[.,;:!?(\n]|\s[-–—]\s)${end})`, 'i');
 const PHRASES = {
-  team: new RegExp(String.raw`${NOT}\b(?:please\s+)?(?:work|do (?:it|this)|build (?:it|this))\s+as a team\b`, 'i'),
-  debate: new RegExp(String.raw`${NOT}\b(?:please\s+)?(?:debate (?:this|it)\b|let them debate\b)|^\s*debate\s*:`, 'i'),
-  one: new RegExp(String.raw`${NOT}\b(?:just do (?:it|this)|with one ai)\b`, 'i'),
+  team: alone('(?:work|do (?:it|this)|build (?:it|this)) as a team', String.raw`|\s+(?:to|and|on)\s+`),
+  debate: new RegExp(String.raw`${alone('debate (?:this|it)|let them debate').source}|^\s*debate(?=\s*:)`, 'i'),
+  one: alone('just do (?:it|this)|with one ai'),
 };
 
 // The way the owner's own words name, with the task without those words; null when they name none, or more than one.
 export function wayByRule(text) {
+  if (text.includes('DECIDED IN A DEBATE')) return null;
   const named = WAYS.filter(way => PHRASES[way].test(text));
   if (named.length !== 1) return null;
-  const rest = text.replace(PHRASES[named[0]], ' ').replace(/\s+/g, ' ').replace(/ ?([,;:.])(?: ?[,;:.])+/g, '$1').replace(/ ([,;:.?!])/g, '$1');
-  return { way: named[0], text: rest.replace(/^[\s,;:.-]+|[\s,;:-]+$/g, ''), why: 'You asked for it.' };
+  const { 0: words, index } = PHRASES[named[0]].exec(text);
+  // The mark before the words belongs to the sentence before them.
+  const before = (text.slice(0, index) + (/^[.!?)]/.test(words) ? words[0] : '')).replace(/[\s,;–—-]+$/, '');
+  const after = text.slice(index + words.length);
+  const line = words.startsWith('\n');
+  const rest = !before || line || /[.!?)]$/.test(before) ? after.replace(/^[^\S\n]*[.,;:!?–—-]*[^\S\n]*/, '') : after;
+  const gap = !before || !rest || /^[\s.,;:!?]/.test(rest) ? '' : line ? '\n' : ' ';
+  return { way: named[0], text: `${before}${gap}${rest}`.trim(), why: 'You asked for it.' };
 }
 
 const choicePrompt = text => `Decide how a coding request should be worked on. Do not do the work, do not read files.
 one: one AI does it. The default. Also when the steps depend on each other or touch the same files.
 debate: a question or a choice that is costly to undo, with real options to weigh. Nothing is built. Never when the request says DECIDED IN A DEBATE.
 team: the work splits into 2 or more parts that can be built at the same time in different files, each worth a coder of its own. For example a web shop with pages, an order API and an admin page.
-When unsure, pick one.
+When the request itself says how to work, do that. When unsure, pick one.
 REQUEST: ${text}
 Reply with only one fenced json block:
 \`\`\`json

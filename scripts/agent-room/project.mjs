@@ -398,9 +398,21 @@ export function finishWorktree(repo, dir, branch, baseBranch, decision) {
     const link = join(dir, sub, 'node_modules');
     try { if (lstatSync(link).isSymbolicLink()) unlinkSync(link); } catch { /* not there */ }
   }
-  if (existsSync(dir)) git(repo, ['worktree', 'remove', '--force', dir]);
+  let held = null;
+  if (existsSync(dir)) {
+    try {
+      git(repo, ['worktree', 'remove', '--force', dir]);
+    } catch {
+      // Windows keeps the folder of a program that still runs, and git gives up halfway and forgets it. The rest goes by hand.
+      try {
+        rmSync(join(dir, '.git'), { recursive: true, force: true });
+        rmSync(dir, { recursive: true, force: true });
+      } catch (error) { held = error; }
+    }
+  }
   git(repo, ['worktree', 'prune']);
-  if (decision === 'reject') git(repo, ['branch', '-D', branch]);
+  if (decision === 'reject' && git(repo, ['branch', '--list', branch]).trim()) git(repo, ['branch', '-D', branch]);
+  if (held) throw held;
 }
 
 export function renderPlan(tasks) {

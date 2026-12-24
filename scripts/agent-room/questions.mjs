@@ -12,7 +12,9 @@ const MAX_QUESTION = 1000;
 export function readAsk(text, tasks, self) {
   const block = extractJsonBlock(text);
   const ask = block.ok ? block.value?.ask : undefined;
-  if (ask === undefined) return null;
+  if (ask === undefined) {
+    return /\{\s*"ask"\s*:/.test(text) ? { error: 'Your question could not be read. Write it on one line in a ```json block, for example {"ask": {"to": 2, "question": "…"}}. If you need no answer any more, finish your part.' } : null;
+  }
   const question = typeof ask?.question === 'string' ? ask.question.trim() : '';
   if (!question) return { error: 'Your ask had no question in it. Write {"ask": {"to": 2, "question": "…"}}.' };
   const to = /^\d+$/.test(ask.to) ? Number(ask.to) : ask.to;

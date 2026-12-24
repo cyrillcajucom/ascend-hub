@@ -99,5 +99,11 @@ test('create validates the task and project before touching the disk', () => {
   assert.throws(() => RoomSession.create(opts, { project: 'todo', task: 't', roles: { orchestrator: 'x' } }), { code: 'ROLES_INVALID' });
   assert.equal(existsSync(buildsRoot), false);
   RoomSession.create(opts, { project: 'todo', task: 't' });
-  assert.throws(() => RoomSession.create(opts, { project: 'todo', task: 't' }), { code: 'PROJECT_EXISTS' });
+  assert.throws(() => RoomSession.create(opts, { project: 'todo', task: 't' }), { code: 'PROJECT_EXISTS', message: /already a project named todo/ });
+});
+
+test('without a name the project gets one from its task that is still free', () => {
+  const { opts } = setup(() => ({ text: '' }));
+  const names = ['Build a todo app with tags', 'Build a todo list for two', 'Build a todo list for two'].map(task => RoomSession.create(opts, { task }).state.project);
+  assert.deepEqual(names, ['build-a-todo', 'build-a-todo-2', 'build-a-todo-3']);
 });

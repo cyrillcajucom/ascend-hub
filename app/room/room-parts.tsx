@@ -353,7 +353,7 @@ export function useBrief(agents?: Record<AgentId, Availability>, folders: string
   // What starts for a way; text differs from the prompt box when the owner's words "as a team" were taken out of it.
   const bodyFor = (way: Exclude<How, "auto">, text = task) => (way === "debate"
     ? { mode: "debate", question: text, folder: debateFolder, judge, subagents: { claude: claudeSubagents } }
-    : review ? reviewBody : { template, models: chosenModels, project: project.trim() || projectName(text), task: text, ...(way === "one" || way === "team" ? { way } : {}), ...(way === "team" && size ? { team: { size } } : {}), ...(ownRoles ? { roles } : {}), subagents: { claude: claudeSubagents }, ...(inRepo ? { repo: chosenRepo?.dir } : {}), ...(chosenExtras.length ? { extraRepos: chosenExtras } : {}), ...(inRepo && githubRef ? { issue: githubRef } : {}), ...(checkCommand.trim() ? { check: checkCommand.trim() } : {}), ...(lint.trim() ? { lint: lint.trim() } : {}), ...(coverage.trim() ? { coverage: coverage.trim() } : {}), limits, ...(raceGate ? { raceGate } : {}), ...(keepGoing ? { keepGoing } : {}), ...(advisers ? { advisers } : {}),...(preview.command.trim() && preview.url.trim() ? { preview: { command: preview.command.trim(), url: preview.url.trim() } } : {}), ...(sessionSets ? { roleSets: sessionSets } : {}), ...(chosenConnectors.length ? { connectors: chosenConnectors } : {}), ...(attachments.length ? { attachments: attachments.map(({ name, data }) => ({ name, data })) } : {}) });
+    : review ? reviewBody : { template, models: chosenModels, project: project.trim(), task: text, ...(way === "one" || way === "team" ? { way } : {}), ...(way === "team" && size ? { team: { size } } : {}), ...(ownRoles ? { roles } : {}), subagents: { claude: claudeSubagents }, ...(inRepo ? { repo: chosenRepo?.dir } : {}), ...(chosenExtras.length ? { extraRepos: chosenExtras } : {}), ...(inRepo && githubRef ? { issue: githubRef } : {}), ...(checkCommand.trim() ? { check: checkCommand.trim() } : {}), ...(lint.trim() ? { lint: lint.trim() } : {}), ...(coverage.trim() ? { coverage: coverage.trim() } : {}), limits, ...(raceGate ? { raceGate } : {}), ...(keepGoing ? { keepGoing } : {}), ...(advisers ? { advisers } : {}),...(preview.command.trim() && preview.url.trim() ? { preview: { command: preview.command.trim(), url: preview.url.trim() } } : {}), ...(sessionSets ? { roleSets: sessionSets } : {}), ...(chosenConnectors.length ? { connectors: chosenConnectors } : {}), ...(attachments.length ? { attachments: attachments.map(({ name, data }) => ({ name, data })) } : {}) });
   // valid: the form is complete; canStart also needs enough AIs. A queued or scheduled session checks readiness when it starts.
   const valid = !(kind === "debate" && !chosenFolder) && !(kind === "build" && needsCheck && !checkCommand.trim());
   const canDebate = Boolean(debateFolder) && missing.length < 2;
@@ -559,10 +559,10 @@ const sizeLabel = (n: number) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n 
 // fields belong to this form.
 // busy: a session runs, so the form queues the next one instead of starting it.
 type Way = Exclude<How, "auto" | "discuss">;
-type Choice = { asked: string; way: Way; why: string; parts: string[]; text: string; send: (body: unknown) => void };
+type Choice = { asked: string; way: Way; why: string; parts: string[]; text: string; later: boolean };
 
 // What Hub suggests for this task, with the other ways beside it.
-function WayChoice({ choice, brief: b, busy }: { choice: Choice; brief: Brief; busy: boolean }) {
+function WayChoice({ choice, brief: b, busy, send }: { choice: Choice; brief: Brief; busy: boolean; send: (body: unknown, later: boolean) => void }) {
   const can = (way: Way) => (way === "team" ? b.teamFits : way !== "debate" || b.canDebate);
   const way = can(choice.way) ? choice.way : "one";
   const others = (["one", "team", "debate"] as const).filter(w => w !== way && can(w));
@@ -571,8 +571,8 @@ function WayChoice({ choice, brief: b, busy }: { choice: Choice; brief: Brief; b
       <p><b>{way === "one" ? "One AI" : way === "team" ? "A team" : "A debate"}.</b> {way === choice.way ? choice.why : `Hub would choose ${choice.way === "team" ? "a team" : "a debate"}, but that does not work with these settings.`}</p>
       {way === "team" && choice.parts.length > 0 && <p>Parts: {choice.parts.join(", ")}</p>}
       {way === "debate" && <p>Nothing is built. They may read <code>{b.debateFolder}</code>.</p>}
-      <Button type="button" size="sm" autoFocus onClick={() => choice.send(b.bodyFor(way, choice.text))}>{busy ? "Add to queue" : "Start"}: {HOW_LABELS[way]}</Button>
-      {others.map(w => <Button key={w} type="button" size="sm" variant="neutral" onClick={() => choice.send(b.bodyFor(w, choice.text))}>{HOW_LABELS[w]}</Button>)}
+      <Button type="button" size="sm" autoFocus onClick={() => send(b.bodyFor(way, choice.text), choice.later)}>{choice.later ? "Schedule" : busy ? "Add to queue" : "Start"}: {HOW_LABELS[way]}</Button>
+      {others.map(w => <Button key={w} type="button" size="sm" variant="neutral" onClick={() => send(b.bodyFor(w, choice.text), choice.later)}>{HOW_LABELS[w]}</Button>)}
     </div>
   );
 }
@@ -588,17 +588,19 @@ export function BriefComposer({ brief: b, act, busy = false }: { brief: Brief; a
   const picker = useRef<HTMLInputElement>(null);
   const [choice, setChoice] = useState<Choice | null>(null);
   const [choosing, setChoosing] = useState(false);
+  const send = (body: unknown, later: boolean) => void (later ? act("/api/room/schedules", { body, at: new Date(at).toISOString(), repeat })
+    : busy ? act("/api/room/queue", { body }) : act("/api/room/sessions", body));
   // Starts, queues or schedules it. When Hub chooses, the owner sees the choice first.
-  const go = async (send: Choice["send"]) => {
+  const go = async (later = false) => {
     const asked = b.task;
-    if (b.how !== "auto" || b.review) return send(b.bodyFor(b.how === "auto" ? "one" : b.how));
-    if (!asked.trim()) return send(b.bodyFor("discuss")); // only a GitHub issue, which nobody has read yet
+    if (b.how !== "auto" || b.review) return send(b.bodyFor(b.how === "auto" ? "one" : b.how), later);
+    if (!asked.trim()) return send(b.bodyFor("discuss"), later); // only a GitHub issue, which nobody has read yet
     setChoosing(true);
     setProblem(null);
     const res = await fetch("/api/room/way", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: asked }) }).catch(() => null);
     const said = await res?.json().catch(() => null) as (Omit<Choice, "asked" | "send"> & { message?: string }) | null;
     setChoosing(false);
-    if (res?.ok && said?.way) setChoice({ ...said, asked, send });
+    if (res?.ok && said?.way) setChoice({ ...said, asked, later });
     else setProblem(said?.message ?? "Hub could not choose. Pick a way yourself under New session.");
   };
   const [problem, setProblem] = useState<string | null>(null);
@@ -615,8 +617,8 @@ export function BriefComposer({ brief: b, act, busy = false }: { brief: Brief; a
     }).catch(() => setProblem("A file could not be read."));
   };
   return (
-    <form id={BRIEF_FORM} className="agent-room-composer" onSubmit={e => { e.preventDefault(); if (!choosing) void go(body => void (busy ? act("/api/room/queue", { body }) : act("/api/room/sessions", body))); }}>
-      {choice && choice.asked === b.task && b.how === "auto" && <WayChoice choice={choice} brief={b} busy={busy} />}
+    <form id={BRIEF_FORM} className="agent-room-composer" onSubmit={e => { e.preventDefault(); if (!choosing) void go(); }}>
+      {choice && choice.asked === b.task && b.how === "auto" && (!choice.later || at) && <WayChoice choice={choice} brief={b} busy={busy} send={send} />}
       <div className="agent-room-composer-box">
         {attachable && b.attachments.length > 0 && (
           <ul className="agent-room-attachments" aria-label="Attachments">
@@ -662,7 +664,7 @@ export function BriefComposer({ brief: b, act, busy = false }: { brief: Brief; a
           </label>
           <Button type="button" size="sm" variant="neutral" disabled={!canWait || !at}
             title={b.attachments.length ? "Attachments only travel with a session started now" : "Adds the session to the queue at this time"}
-            onClick={() => void go(body => void act("/api/room/schedules", { body, at: new Date(at).toISOString(), repeat }))}>Schedule</Button>
+            onClick={() => void go(true)}>Schedule</Button>
         </details>
       </div>
     </form>
