@@ -474,3 +474,51 @@ test('a damaged list or a missing diary stops only itself', async () => {
   assert.equal((await ask(tasks, 'hi')).text, 'ok');
   assert.match(calls.at(-1).prompt, /task list of this path cannot be read/);
 });
+
+test('an AI\'s guess stays an estimate when an earlier message, or another amount, has the same number', async () => {
+  let kcal = 450;
+  const { settings, brain, tasks, ask } = desk(() => actions({ type: 'log', values: { what: 'pasta', kcal } }));
+  const db = makeDiary(settings);
+  brain.update(tasks.id, { tracker: 'calories' });
+  await ask(tasks, 'ate rice 450 kcal');
+  assert.equal((await ask(tasks, 'ate pasta')).actions[0].estimate, true);
+  kcal = 200;
+  assert.equal((await ask(tasks, 'ate 200 g pasta')).actions[0].estimate, true);
+  kcal = 380;
+  assert.equal((await ask(tasks, 'the pasta I ate had 380 in it')).actions[0].estimate, undefined);
+  assert.deepEqual(db('select source from food').map(r => r.source), ['owner', 'ai', 'ai', 'owner']);
+});
+
+test('the shared diary is only read by an AI that every path with it allows', async () => {
+  const { settings, brain, tasks, hub, calls, ask, executive } = desk(({ agent }) => (agent === 'codex' ? actions({ type: 'log', values: { what: 'a bowl of noodles', kcal: 300 } }) : { text: 'ok' }));
+  const db = makeDiary(settings);
+  for (const p of [tasks, hub]) brain.update(p.id, { tracker: 'calories' });
+  brain.update(tasks.id, { agents: ['codex'] });
+  await ask(tasks, 'ate SECRET 300 kcal');
+  await ask(executive, 'What did I eat?');
+  assert.doesNotMatch(calls.at(-1).prompt, /SECRET/);
+  brain.update(hub.id, { agents: ['claude'] });
+  await ask(hub, 'What did I eat?');
+  assert.deepEqual([calls.at(-1).agent, /SECRET/.test(calls.at(-1).prompt)], ['claude', false]);
+  brain.update(hub.id, { agents: ['codex', 'agy'] });
+  const own = await ask(hub, 'ate noodles');
+  assert.equal(own.actions[0].state, 'done', 'an AI may still put the meal in its own words');
+  brain.update(tasks.id, { agents: ['codex', 'claude', 'agy'] });
+  await ask(executive, 'And now?');
+  assert.doesNotMatch(calls.at(-1).prompt, /SECRET/, 'hub refuses Claude');
+  brain.update(hub.id, { agents: ['codex', 'claude', 'agy'] });
+  await ask(executive, 'And now?');
+  assert.match(calls.at(-1).prompt, /SECRET/);
+  assert.equal(db('select count(*) as n from food')[0].n, 2);
+});
+
+test('a list that cannot be saved costs one action, not the answer', async t => {
+  t.mock.method(console, 'warn', () => {});
+  const { brain, tasks, lists, ask, act } = desk(() => ({ text: `Two things.${json({ actions: [{ type: 'note', text: 'The mentor is Alex' }, { type: 'task', text: 'write the report' }] })}` }));
+  const saves = t.mock.method(lists, 'add', () => { throw Object.assign(new Error('EPERM: operation not permitted, rename \'x\''), { code: 'EPERM' }); });
+  const answer = await ask(tasks, 'Keep these');
+  assert.deepEqual(answer.actions.map(a => [a.type, a.state, a.why]), [['note', 'done', undefined], ['task', 'refused', 'Hub could not save it. Another program may have the file open.']]);
+  assert.equal(act(tasks, answer, 1, 'undo').state, 'undone');
+  assert.throws(() => brain.chat(tasks.id) && lists.add(tasks.id, { text: 'x' }), /EPERM/);
+  assert.equal(saves.mock.callCount(), 2);
+});

@@ -42,7 +42,7 @@ async function until(want) {
 test('a new machine has an empty Desk, and looking at it creates nothing', async t => {
   const { call, settings } = await boot(t);
   const none = { waiting: 0, thinking: null, due: 0 };
-  const today = { due: [], next: [], vision: [], tasks: [], moreTasks: 0, briefs: { morning: null, evening: null }, room: { session: null, queued: 0 }, quota: { claude: null, codex: null, agy: null } };
+  const today = { due: [], next: [], vision: [], tasks: [], moreNext: 0, moreTasks: 0, briefs: { morning: null, evening: null }, room: { session: null, queued: 0 }, quota: { claude: null, codex: null, agy: null } };
   assert.deepEqual(await call('GET', '/desk'), { status: 200, body: { paths: [], folders: [], executive: none, today, problems: [] } });
   const { body } = await call('GET', '/desk/paths/executive');
   assert.deepEqual([body.path.name, body.messages, body.tasks, body.reminders, body.tracker, body.problems], ['Executive', [], [], [], null, []]);

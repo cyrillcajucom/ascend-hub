@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { DeskAction, DeskMessage, DeskPath } from "../../app/desk/desk-types";
-import { answeredBy, chipText, EXECUTIVE, mapLayout, mixName, needsYou, treeOf, unanswered, whenWords } from "../../app/desk/desk-view";
+import type { DeskAction, DeskMessage, DeskPath, Reminder } from "../../app/desk/desk-types";
+import { answeredBy, chipText, EXECUTIVE, laterReminders, mapLayout, mixName, needsYou, treeOf, unanswered, whenWords } from "../../app/desk/desk-view";
 
 const path = (id: string, over: Partial<DeskPath> = {}): DeskPath => ({
   id, name: id, kind: "path", parent: null, looks: [], agents: ["codex", "claude", "agy"], repo: null, tracker: null, archived: false, createdAt: "", readers: [], waiting: 0, due: 0, thinking: null, ...over,
@@ -86,13 +86,12 @@ const at = (day: number, hour: number, minute = 0) => new Date(2026, 11, day, ho
 
 test("a time is said the way people say it", () => {
   const now = at(24, 15, 30);
-  const said = (d: Date) => whenWords(d.toISOString(), now);
+  const said = (d: Date, late = false) => whenWords({ at: d.toISOString(), late }, now);
   assert.equal(said(at(24, 16)), "today 16:00");
   assert.equal(said(at(25, 9)), "tomorrow 09:00");
   assert.equal(said(at(26, 16, 5)), "Sat 26 Dec 16:05");
-  assert.equal(said(at(21, 8)), "late, Mon 21 Dec 08:00");
-  assert.equal(said(at(24, 8)), "late, today 08:00");
-  assert.equal(said(at(24, 15, 30)), "today 15:30", "right now is not late");
+  assert.equal(said(at(21, 8), true), "late, Mon 21 Dec 08:00");
+  assert.equal(said(at(24, 15, 29)), "today 15:29", "late is only what Hub noticed late, such as with the PC off");
 });
 
 test("every kind of action says what it did or wants to do", () => {
@@ -134,4 +133,10 @@ test("the Executive is never in the tree or on the map", () => {
   const { mains, mixes, archived } = treeOf(paths);
   assert.deepEqual([mains.map(m => m.path.id), mixes, archived], [["work"], [], []]);
   assert.deepEqual(mapLayout(paths).boxes.map(b => b.id), ["work"]);
+});
+
+test("the Executive's own reminders that Coming up leaves out are listed under Later", () => {
+  const r = (id: string, over: Partial<Reminder> = {}): Reminder => ({ id, path: EXECUTIVE, text: id, at: "", repeat: "once", dueSince: null, late: false, doneAt: null, ...over });
+  const shown = { ...r("soon"), pathName: "Executive" };
+  assert.deepEqual(laterReminders([r("soon"), r("due", { dueSince: "x" }), r("far"), r("done", { doneAt: "x" })], { due: [{ ...r("due"), pathName: "Executive" }], next: [shown] }).map(x => x.id), ["far"]);
 });

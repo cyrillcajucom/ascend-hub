@@ -63,6 +63,10 @@ export class Trackers {
 
   get diary() { return join(this.settings.visionData, 'nutrition.db'); }
 
+  // The paths that keep their meals in the one diary. It does not say which path a meal was typed in, so every entry is as
+  // private as all of them.
+  sharing() { return this.brain.list().filter(p => p.tracker === 'calories').map(p => p.id); }
+
   // Why this tracker cannot be used, or null.
   problem(kind) {
     if (kind !== 'calories') return null;
@@ -143,9 +147,10 @@ export class Trackers {
   }
 
   rows(db, rest, value) {
+    const sources = this.sharing();
     const entry = (ref, row, values, estimate) => {
       const at = new Date(row.at);
-      return Number.isNaN(at.getTime()) ? [] : [{ ref, at: at.toISOString(), text: entryText('calories', values), values, ...(estimate ? { estimate } : {}), sources: [] }];
+      return Number.isNaN(at.getTime()) ? [] : [{ ref, at: at.toISOString(), text: entryText('calories', values), values, ...(estimate ? { estimate } : {}), sources }];
     };
     return [
       ...db.prepare(`SELECT id, at, description, kcal, source FROM food ${rest}`).all(value).flatMap(r => entry(`food:${r.id}`, r, { what: r.description, kcal: r.kcal }, r.source === 'ai')),

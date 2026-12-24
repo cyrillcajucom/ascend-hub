@@ -22,14 +22,14 @@ export type PathInfo = {
 export type Needs = { waiting: number; due: number; thinking: Thinking | null };
 export type DeskPath = PathInfo & Needs & { readers: AgentId[] };
 export type Task = { n: number; text: string; kind: "task" | "bug"; at: string; doneAt: string | null };
-export type Reminder = { id: string; path: string; text: string; at: string; repeat: Repeat; dueSince: string | null; doneAt: string | null };
+export type Reminder = { id: string; path: string; text: string; at: string; repeat: Repeat; dueSince: string | null; late: boolean; doneAt: string | null };
 export type ReminderView = Reminder & { pathName: string };
 export type Entry = { ref: string; at: string; text: string; values: Record<string, unknown>; estimate?: boolean };
 export type Tracker = { kind: TrackerKind; today: Entry[]; recent: Entry[]; problem: string | null };
 export type BriefKind = "morning" | "evening";
 export type BriefTimes = Record<BriefKind, string | null>;
 export type Today = {
-  due: ReminderView[]; next: ReminderView[]; vision: { text: string; at: string }[];
+  due: ReminderView[]; next: ReminderView[]; moreNext: number; vision: { text: string; at: string }[];
   tasks: { path: string; pathName: string; n: number; text: string; kind: Task["kind"] }[]; moreTasks: number; briefs: BriefTimes;
   room: { session: { title: string; stage: string; needs: string | null } | null; queued: number }; quota: Partial<Record<AgentId, AgentQuota>>;
 };

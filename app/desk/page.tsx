@@ -153,7 +153,7 @@ export default function DeskPage() {
           {executive ? (
             <>
               {listError && <p role="alert" className="agent-room-error desk-about-error">{listError}</p>}
-              <TodayLists today={ready.desk.today} change={(pathId, item) => void changeItem(pathId, item).then(setListError)} saveBriefs={saveBriefs} onOpen={openPath} />
+              <TodayLists today={ready.desk.today} own={ready.open.reminders} change={(pathId, item) => void changeItem(pathId, item).then(setListError)} saveBriefs={saveBriefs} onOpen={openPath} />
               <NotesSection notes={ready.open.notes} {...notesOf(EXECUTIVE)} save={(text, version) => saveNotes(EXECUTIVE, text, version)} />
             </>
           ) : <PathAbout key={ready.open.path.id} open={ready.open} paths={ready.desk.paths} folders={ready.desk.folders} {...notesOf(ready.open.path.id)}

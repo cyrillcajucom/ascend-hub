@@ -250,6 +250,10 @@ test('a question for Codex that may hold private text waits for the owner', asyn
   assert.deepEqual([calls.at(-1).agent, brain.chat(executive.id).at(-1).from], ['codex', 'codex']);
   assert.match(calls.at(-1).prompt, /Is the hidden plan sane\?/);
   assert.doesNotMatch(calls.at(-1).prompt, /Work \/ Tasks/, 'Codex gets the question and nothing else');
+  assert.deepEqual(brain.chat(executive.id).at(-1).sources, answer.sources, 'the answer is as private as the question');
+  brain.update(tasks.id, { agents: ['codex'] });
+  await ask(executive, 'And what next?');
+  assert.doesNotMatch(calls.findLast(c => c.agent === 'claude').prompt, /Yes, mostly/);
 });
 
 test('a question in the owner\'s own words goes out at once, and a failure is said', async () => {

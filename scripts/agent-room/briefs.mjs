@@ -85,9 +85,11 @@ export class Briefs {
     const soon = r => Date.parse(r.at) <= now + WEEK_MS;
     const open = reminders.filter(r => !r.doneAt);
     const openTasks = tasks.filter(t => !t.doneAt);
+    const coming = open.filter(r => !r.dueSince && soon(r));
     return { problems, today: {
       due: open.filter(r => r.dueSince),
-      next: open.filter(r => !r.dueSince && soon(r)).slice(0, MAX_NEXT),
+      next: coming.slice(0, MAX_NEXT),
+      moreNext: coming.slice(MAX_NEXT).filter(r => r.path !== EXECUTIVE).length, // its own are on its page
       vision: visionReminders(this.brain.settings.visionData).filter(soon).slice(0, MAX_NEXT),
       tasks: openTasks.slice(0, MAX_TASKS).map(({ path, pathName, n, text, kind }) => ({ path, pathName, n, text, kind })),
       moreTasks: Math.max(0, openTasks.length - MAX_TASKS),

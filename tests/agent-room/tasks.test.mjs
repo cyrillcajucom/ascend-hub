@@ -67,3 +67,14 @@ test('one damaged list costs only itself and is never overwritten', () => {
   }
   assert.equal(tasks.list(b).length, 1);
 });
+
+test('words that say nothing about a task never find one, unless they are the whole task', () => {
+  const { tasks, a } = lists();
+  tasks.add(a, { text: 'prepare the slides for today' });
+  tasks.add(a, { text: 'print it' });
+  const found = said => tasks.find(a, said).map(t => t.n);
+  for (const said of ['for today', 'it', 'with that for now', 'the']) assert.deepEqual(found(said), [], said);
+  assert.deepEqual([found('the slides'), found('slides for today'), found('print it')], [[1], [1], [2]]);
+  tasks.add(a, { text: 'do it' });
+  assert.deepEqual(found('do it'), [3]);
+});

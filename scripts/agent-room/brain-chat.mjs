@@ -126,18 +126,23 @@ export class DeskChat {
     const [title, nothing] = BRIEFS[kind];
     this.brain.append(EXECUTIVE, { from: 'hub', brief: kind, text: facts.length ? `${title}\n${facts.map(f => `- ${f.text}`).join('\n')}` : nothing });
     this.brain.save(`desk: ${EXECUTIVE}`);
-    const allowedBy = this.brain.allowedBy();
-    const open = facts.filter(f => f.sources.every(id => allowedBy.get(id)?.includes('claude')));
-    if (open.length) this.start(EXECUTIVE, turn => this.comment(kind, open, facts.length - open.length, turn));
+    if (this.openToClaude(facts).length) this.start(EXECUTIVE, turn => this.comment(kind, facts, turn));
     return true;
   }
 
+  openToClaude(facts) {
+    const allowedBy = this.brain.allowedBy();
+    return facts.filter(f => f.sources.every(id => allowedBy.get(id)?.includes('claude')));
+  }
+
   // Nothing is added when Claude cannot answer: the list stands on its own.
-  async comment(kind, facts, hidden, turn) {
+  async comment(kind, all, turn) {
+    const facts = this.openToClaude(all); // only now: a path may have been closed to Claude while this turn waited
+    if (!facts.length) return;
     const started = Date.now();
     const choice = this.settings.models.quick.claude;
     turn.agent = 'claude';
-    const { text } = await this.runAgent('claude', choice, { prompt: briefPrompt({ kind, facts: facts.map(f => f.text), hidden, now: new Date(this.now()) }), repo: null, signal: turn.controller.signal });
+    const { text } = await this.runAgent('claude', choice, { prompt: briefPrompt({ kind, facts: facts.map(f => f.text), hidden: all.length - facts.length, now: new Date(this.now()) }), repo: null, signal: turn.controller.signal });
     if (!text?.trim() || turn.controller.signal.aborted) return;
     const sources = [...new Set(facts.flatMap(f => f.sources))];
     this.brain.append(EXECUTIVE, { from: 'claude', text: text.trim().slice(0, MAX_COMMENT), level: 'quick', auto: true, model: choice.model, ...(sources.length ? { sources } : {}), ms: Date.now() - started });
@@ -184,7 +189,7 @@ export class DeskChat {
         }
         if (result.reply) {
           const { text, actions } = result.reply;
-          const done = actions.map(a => this.actions.perform(id, a, { said: view.said, drew: view.drew, now: this.now() }));
+          const done = actions.map(a => this.actions.perform(id, a, { said: view.said, asked: question.text, keep: true, drew: view.drew, now: this.now() }));
           return { from: agent, text, level, auto, model: choice.model, ...(view.drew.length ? { sources: view.drew } : {}), ...(done.length ? { actions: done } : {}) };
         }
         tried.push({ agent, model: choice.model, why: result.why });
@@ -287,7 +292,8 @@ export class DeskChat {
 
   // The owner's click on one action of an answer.
   act(id, { message, n, do: what } = {}) {
-    const action = this.brain.chat(id).find(m => m.id === message)?.actions?.find(a => a.n === n);
+    const holder = this.brain.chat(id).find(m => m.id === message);
+    const action = holder?.actions?.find(a => a.n === n);
     if (!action) throw roomError('ACTION_UNKNOWN');
     if (what !== 'undo' && what !== 'accept') throw roomError('ACTION_CLOSED', 'This was already answered.');
     const asks = what === 'accept' && action.type === 'ask' && action.state === 'waiting';
@@ -298,7 +304,8 @@ export class DeskChat {
     const others = what === 'accept' && updated.short && change.state === 'done' ? updated.actions.filter(a => a.state === 'waiting') : [];
     for (const other of others) updated = this.brain.mark(id, message, other.n, { state: 'undone' });
     this.brain.save(`desk: ${id}`);
-    if (asks) this.start(id, turn => this.consult(id, { agent: action.agent, text: action.text }, turn));
+    // The click lets this one AI see the question. The answer stays as private as the message the question came from.
+    if (asks) this.start(id, turn => this.consult(id, { agent: action.agent, text: action.text, sources: holder.sources }, turn));
     return updated;
   }
 

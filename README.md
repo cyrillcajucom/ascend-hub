@@ -290,7 +290,7 @@ Anything else goes to the AI, which can do the same things. The line under the a
 
 - **When a reminder is due** it shows on the Desk and in the launcher's tray with a Windows notification, on your phone when `notify` is set, and Ascend Vision says it aloud when it runs. It stays there until you press **Done**. If the PC was off, it comes once, marked late.
 - **Briefs** are off until you set a time under *Briefs*. Hub writes the list itself from your reminders and tasks, and Claude adds one line on what comes first. A brief that is more than four hours late is skipped.
-- **Trackers** are chosen per path: *Gym*, *Weight* or *Calories*. *Calories* is Ascend Vision's own food diary, so both show the same. A meal typed without its calories goes to an AI, and its number is marked as an estimate.
+- **Trackers** are chosen per path: *Gym*, *Weight* or *Calories*. *Calories* is Ascend Vision's own food diary, so both show the same, and so does every path with this tracker. An AI reads it only when all of those paths allow that AI. A meal typed without its calories goes to an AI, and its number is marked as an estimate.
 - The Agent Room has to run for reminders and briefs. It stays up by itself while a reminder is open or a brief time is set, but it cannot wake a PC that is off.
 
 ## Using the Agent Room
@@ -482,7 +482,7 @@ desktop/tests/Test-SessionReplacement.ps1
 - Browser code never receives the Shelf read credential, producer credentials or the room token.
 - Repo sessions work in separate git worktrees. The room never edits your checkout, and a merge is fast-forward only.
 - The Desk sends your message, the path's notes and recent chat, and those of the paths it may read, to the company of the AI that answers: OpenAI, Anthropic or Google. The AIs answer read-only, but their tools can technically read other files on this PC, so *AIs allowed* decides what Hub hands over and is not a wall around your disk. Do not put anything there that the company it belongs to would not allow.
-- The Executive sends Anthropic your message and the names, notes, open tasks and reminders of every path that allows Claude. Untick Claude in a path to keep its content out of the Executive.
+- The Executive sends Anthropic your message and the names, notes, open tasks, reminders and tracker entries of every path that allows Claude, and the reminders you gave Vision. Untick Claude in a path to keep its content out of the Executive.
 - Google may use Antigravity chats to improve its products unless you turn telemetry off in Antigravity's settings. Untick Gemini in paths where that is not acceptable.
 - With `notify` set, the text of a due reminder goes to the ntfy server.
 - Agent turns run with each CLI's own permission mode: read-only for discussion, planning, review and debates, edit mode only for coding in the session folder. Git hooks and signing are disabled for the room's own git calls.

@@ -72,7 +72,7 @@ function DueStrip({ due, executive, done }: { due: ReminderView[]; executive: bo
     <ul className="desk-due" aria-label="Due reminders">
       {due.map(r => (
         <li key={r.id}>
-          <span><b>{r.text}</b> <small>{whenWords(r.at, now)}{executive && r.path !== EXECUTIVE ? `, ${r.pathName}` : ""}</small></span>
+          <span><b>{r.text}</b> <small>{whenWords(r, now)}{executive && r.path !== EXECUTIVE ? `, ${r.pathName}` : ""}</small></span>
           <Button type="button" size="xs" aria-label={`Done: ${r.text}`} onClick={() => done(r)}>Done</Button>
         </li>
       ))}

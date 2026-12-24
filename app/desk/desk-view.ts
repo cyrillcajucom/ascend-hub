@@ -1,5 +1,5 @@
 import type { AgentId } from "../room/room-types";
-import type { DeskAction, DeskMessage, DeskPath, Needs, Repeat, Thinking } from "./desk-types";
+import type { DeskAction, DeskMessage, DeskPath, Needs, Reminder, Repeat, Thinking, Today } from "./desk-types";
 
 // The assistant at the top of the Desk: a chat of its own, never a path. The same id as in scripts/agent-room/brain.mjs.
 export const EXECUTIVE = "executive";
@@ -52,8 +52,9 @@ export function unanswered(messages: DeskMessage[], thinking: Thinking | null): 
 export const needsYou = ({ waiting, due }: Pick<Needs, "waiting" | "due">) => waiting + due;
 
 const two = (n: number) => String(n).padStart(2, "0");
-// "today 16:00", "tomorrow 09:00", "Fri 25 Dec 16:00", and "late, Mon 21 Dec 08:00" once it has passed.
-export const whenWords = (iso: string, now: Date) => `${new Date(iso) < now ? "late, " : ""}${dayWords(iso, now)}`;
+// late: Hub noticed it minutes after its time, such as when the PC was off.
+export const whenWords = ({ at, late }: Pick<Reminder, "at" | "late">, now: Date) => `${late ? "late, " : ""}${dayWords(at, now)}`;
+// "today 16:00", "tomorrow 09:00", "Fri 25 Dec 16:00".
 export function dayWords(iso: string, now: Date): string {
   const at = new Date(iso);
   const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
@@ -61,6 +62,10 @@ export function dayWords(iso: string, now: Date): string {
     : at.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" }).replace(",", "");
   return `${day} ${two(at.getHours())}:${two(at.getMinutes())}`;
 }
+
+// The Executive's own reminders that neither Due now nor Coming up shows. They stand nowhere else.
+export const laterReminders = (own: Reminder[], { due, next }: Pick<Today, "due" | "next">) =>
+  own.filter(r => !r.doneAt && ![...due, ...next].some(shown => shown.id === r.id));
 
 export const REPEATS: Record<Repeat, string> = { once: "", daily: "every day", weekdays: "every weekday", weekly: "every week" };
 const LABELS: Record<string, string> = { note: "Noted:", task: "Task:", bug: "Bug:", done: "Done:", log: "Logged:", correct: "Corrected:" };

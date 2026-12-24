@@ -93,7 +93,7 @@ test('the evening facts are only what was recorded today', () => {
     { text: 'Reminder done: call home', sources: [] },
     { text: 'Reminder done: stand up (Projects / Hub)', sources: [hub.id] },
     { text: 'Logged: 70 kg (Projects / Hub)', sources: [hub.id, tasks.id] },
-    { text: 'Logged: water, 500 ml (Work)', sources: [work.id] },
+    { text: 'Logged: water, 500 ml (Work)', sources: [work.id, projects.id] },
     { text: 'Agent Room, done: Add a dark mode', sources: [] },
     { text: 'Agent Room, stopped: Old idea', sources: [] },
   ]);
@@ -136,12 +136,27 @@ test('when Claude fails the list stands alone, and with no facts no AI is asked'
 test('Today has the due, the next seven days, Vision\'s and the open tasks', () => {
   const { briefs, reminders, lists, tasks, hub } = setUp();
   reminders.add({ path: tasks.id, text: 'submit the log', at: iso('07:00') }, at('06:00'));
+  for (const text of ['a', 'b', 'c']) reminders.add({ path: hub.id, text, at: iso('12:00', 30) }, at('06:00'));
   for (let d = 0; d < 12; d++) reminders.add({ path: EXECUTIVE, text: `r${d}`, at: new Date(at('12:00') + d * 12 * 60 * 60_000).toISOString() }, at('06:00'));
   reminders.add({ path: EXECUTIVE, text: 'far', at: iso('09:00', 31) }, at('06:00'));
   reminders.tick(at('07:01'));
   for (let i = 0; i < 52; i++) lists.add(hub.id, { text: `job ${i}` }, at('06:00'));
   const { today, problems } = briefs.today(at('08:00'));
-  assert.deepEqual([today.due.map(r => [r.text, r.pathName]), today.next.length, today.next[0].text, today.next[0].pathName], [[['submit the log', 'Work / Tasks']], 10, 'r0', 'Executive']);
+  assert.deepEqual([today.due.map(r => [r.text, r.pathName]), today.next.length, today.moreNext, today.next[0].text, today.next[0].pathName], [[['submit the log', 'Work / Tasks']], 10, 3, 'r0', 'Executive']);
   assert.deepEqual([today.tasks.length, today.moreTasks, today.tasks[0]], [50, 2, { path: hub.id, pathName: 'Projects / Hub', n: 1, text: 'job 0', kind: 'task' }]);
   assert.deepEqual([today.vision, today.briefs, problems], [[], { morning: null, evening: null }, []]);
+});
+
+test('a brief that waits for its turn obeys a path that refuses Claude meanwhile', async () => {
+  const gate = Promise.withResolvers();
+  const { briefs, brain, chat, calls, lists, tasks, hub, work } = setUp(async () => { await gate.promise; return { text: 'ok' }; });
+  lists.add(tasks.id, { text: 'SECRET job' });
+  lists.add(hub.id, { text: 'draw the logo' });
+  for (const p of [work, hub]) chat.ask(p.id, { text: 'hi' }); // both slots are taken
+  assert.equal(chat.brief('morning', briefs.facts('morning', at('08:00'))), true);
+  brain.update(tasks.id, { agents: ['codex'] });
+  gate.resolve();
+  await chat.settled(EXECUTIVE);
+  assert.match(calls.at(-1).prompt, /draw the logo[\s\S]*1 more line/);
+  assert.doesNotMatch(calls.at(-1).prompt, /SECRET/);
 });

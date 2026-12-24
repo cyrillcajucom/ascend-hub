@@ -16,6 +16,8 @@ const refuse = why => { throw Object.assign(new Error(why), { refused: true }); 
 const reason = error => error.message.replace(/^[A-Z_]+: /, '');
 const closed = why => roomError('ACTION_CLOSED', why);
 const pieces = text => String(text).toLowerCase().match(/\p{L}+|\p{N}+/gu) ?? [];
+// Whether the owner gave this number themselves, and not as an amount such as "200 g".
+const saysCalories = (text, kcal) => new RegExp(`(?<![\\d.,])${Number(kcal)}(?!\\d|[.,]\\d|\\s*(?:g|gr|grams?|kg|ml|l)\\b)`, 'i').test(text);
 export const time = d => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 export const dayAndTime = (iso, month = 'short') => { const d = new Date(iso); return `${d.toLocaleDateString('en-GB', { weekday: month, day: 'numeric', month }).replace(',', '')}, ${time(d)}`; };
 
@@ -34,20 +36,25 @@ export class DeskActions {
   }
 
   // Does one action that needs no click and returns it as it turned out. said: the owner's own messages the AI was shown.
-  // drew: the ids of the paths behind the answer.
-  perform(pathId, action, { said = '', drew = [], now = Date.now() } = {}) {
+  // asked: the owner's message it answers. drew: the ids of the paths behind the answer. keep: when saving fails, refuse
+  // this one action instead of throwing, so an AI's answer and its other actions are not lost.
+  perform(pathId, action, { said = '', asked = said, drew = [], keep = false, now = Date.now() } = {}) {
     if (action.state !== 'done') return action;
     const sourcesOf = text => (isOwn(text, said) ? [] : drew);
     try {
       const path = action.path ?? (pathId === EXECUTIVE && IN_A_PATH.includes(action.type) ? this.onlyPlace(action) : undefined);
-      return { ...action, ...(path ? { path } : {}), ...this.carryOut(path ?? pathId, action, { said, sourcesOf, now }) };
+      return { ...action, ...(path ? { path } : {}), ...this.carryOut(path ?? pathId, action, { asked, sourcesOf, now }) };
     } catch (error) {
-      if (!error.refused && !REFUSALS.has(error.code)) throw error;
+      if (!error.refused && !REFUSALS.has(error.code)) {
+        if (!keep) throw error;
+        console.warn(`Desk: ${action.type} in ${pathId} was not saved (${error.message}).`);
+        return { ...action, state: 'refused', why: 'Hub could not save it. Another program may have the file open.' };
+      }
       return { ...action, state: 'refused', why: error.code === 'NOTES_TOO_LONG' ? 'The notes of this path are full.' : reason(error) };
     }
   }
 
-  carryOut(pathId, action, { said, sourcesOf, now }) {
+  carryOut(pathId, action, { asked, sourcesOf, now }) {
     const { type, text, ref, at, repeat, values, kcal } = action;
     if (type === 'start') {
       this.startBody(action); // says now what would fail after the click
@@ -81,9 +88,10 @@ export class DeskActions {
     if (!tracker) refuse('That path has no tracker.');
     // The number of a meal may be the AI's own guess, so only the words count.
     const sources = sourcesOf(tracker === 'calories' ? values?.what ?? '' : pieces(JSON.stringify(values)).join(' ').replace(/\b(?:exercise|kg|sets|reps|null)\b/g, ''));
-    // Vision's diary has no place for sources, and every path with this tracker shows it.
-    if (tracker === 'calories' && !this.mayRead(AGENT_IDS, sources)) refuse('Tell me in your own words what you ate.');
-    const estimate = tracker === 'calories' && values?.kcal !== undefined && !pieces(said).includes(String(values.kcal));
+    // Vision's diary has no place for sources, so the words must be fit for every AI that may read it.
+    const readers = tracker === 'calories' ? AGENT_IDS.filter(agent => this.mayRead([agent], this.trackers.sharing())) : [];
+    if (!this.mayRead(readers, sources)) refuse('Tell me in your own words what you ate.');
+    const estimate = tracker === 'calories' && values?.kcal !== undefined && !saysCalories(asked, values.kcal);
     const entry = this.trackers.add(pathId, tracker, values, { now, sources, estimate });
     return { ref: entry.ref, text: entry.text, values: entry.values, tracker, ...(estimate ? { estimate } : {}) };
   }
@@ -276,7 +284,7 @@ export class DeskActions {
       try { read = items(); } catch { read = null; }
       if (!read) lines.push(`(The ${name} of this path cannot be read right now.)`);
       for (const item of read ?? []) {
-        if (mayUse(item.sources ?? [])) lines.push(`- ${line(item)}`);
+        if (mayUse((item.sources ?? []).filter(id => id !== path.id))) lines.push(`- ${line(item)}`);
         else hidden++;
       }
     };

@@ -20,7 +20,7 @@ export function ReminderRow({ reminder, where, now, change }: { reminder: Remind
   const { id, text, at, repeat, dueSince } = reminder;
   return (
     <li className={dueSince ? "is-due" : undefined}>
-      <span className="desk-item-text">{text} <small>{[dueSince || new Date(at) > now ? whenWords(at, now) : "now", REPEATS[repeat], where].filter(Boolean).join(", ")}</small></span>
+      <span className="desk-item-text">{text} <small>{[dueSince || new Date(at) > now ? whenWords(reminder, now) : "now", REPEATS[repeat], where].filter(Boolean).join(", ")}</small></span>
       {dueSince && <Button type="button" size="xs" aria-label={`Done: ${text}`} onClick={() => change(answered(reminder))}>Done</Button>}
       <Button type="button" size="xs" variant="neutral" aria-label={`Remove: ${text}`} onClick={() => change({ list: "reminders", ref: id, do: "remove" })}>Remove</Button>
     </li>
@@ -62,7 +62,7 @@ export function RemindersSection({ reminders, change }: { reminders: Reminder[];
 }
 
 const TRACKERS: Record<TrackerKind, { name: string; how: string }> = {
-  calories: { name: "Calories", how: "Type what you had: “ate 150 g rice and 2 eggs” (grams make the estimate better), “water 500 ml”, or “correct 450” to fix the last meal. It is Vision’s food diary, so both show the same." },
+  calories: { name: "Calories", how: "Type what you had: “ate 150 g rice and 2 eggs” (grams make the estimate better), “water 500 ml”, or “correct 450” to fix the last meal. It is Vision’s food diary, so both show the same. An AI reads it only when every path with this tracker allows that AI." },
   gym: { name: "Gym", how: "Type the exercise with its weight and sets: “gym squat 80kg 3x5”." },
   weight: { name: "Weight", how: "Type “weight 70.5”." },
 };

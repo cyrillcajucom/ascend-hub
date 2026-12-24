@@ -20,3 +20,9 @@ test('everything else goes to the AI', () => {
   for (const text of ['bug login fails', 'Done with the report, what is next', 'done something else', 'task lists: which app is best?', 'gym squat 80kg 3x5', 'correct 500', 'remind me to buy milk',
     'task one\ntwo', 'task', 'done', 'tasks for today', `task ${'x'.repeat(300)}`, 'done write the weekly report?']) assert.equal(read(text), null, text);
 });
+
+test('a sentence about a task is not a new task', () => {
+  for (const text of ['task 2 is done', 'task #2 done', 'Task 3 finished', 'task is too big for me', 'task was already sent']) assert.equal(read(text), null, text);
+  assert.deepEqual(read('task 2 slides for Friday'), { type: 'task', text: '2 slides for Friday' });
+  assert.deepEqual(read('task: is the report ready'), { type: 'task', text: 'is the report ready' });
+});
