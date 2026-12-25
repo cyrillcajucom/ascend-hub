@@ -116,6 +116,8 @@ test('Codex gets the new pictures with the question; Claude may open files, and 
   const codex = await send('quick', [photo('a.png'), note('b.md'), photo('c.png')]);
   assert.deepEqual(codex.args.flatMap((a, i) => (a === '-i' ? [codex.args[i + 1]] : [])), [join(codex.cwd, '1', 'a.png'), join(codex.cwd, '1', 'c.png')]);
   assert.equal(codex.args.at(-1), '-');
+  const album = await send('quick', Array.from({ length: 30 }, (_, i) => photo(`album/${i}.png`)));
+  assert.equal(album.args.filter(a => a === '-i').length, 5, 'a whole album would fill its memory; it opens the others itself');
   const claude = await send('normal', [photo('d.png')]);
   assert.equal(claude.agent, 'claude');
   assert.equal(claude.args[claude.args.indexOf('--tools') + 1], 'Read,Grep,Glob');
@@ -183,4 +185,9 @@ test('a PDF comes with its text, which is taken out once; a PDF without any says
   assert.match(calls[0].prompt, /- 1\/spec\.pdf \(PDF; its text is in 1\/spec\.pdf\.txt\)\n- 1\/scan\.pdf \(PDF; no text could be taken out of it\)/);
   assert.equal(await send('And again'), '"Hello spec"');
   assert.deepEqual(brain.chat(tasks.id)[0].files.map(f => f.path), ['spec.pdf', 'scan.pdf']);
+  // A page without words: the tool works, and there is nothing to take out.
+  await send('A scan', [{ path: 'blank.pdf', data: Buffer.from(tinyPdf().toString('latin1').replace('(Hello spec) Tj', '              '), 'latin1').toString('base64') }]);
+  assert.match(calls.at(-1).prompt, /blank\.pdf \(PDF; no text could be taken out of it\)/);
+  await send('And again', [note('x.md')]);
+  assert.equal(readFileSync(join(brain.file(tasks.id, 'files'), brain.chat(tasks.id).findLast(m => m.text === 'A scan').id, 'blank.pdf.txt'), 'utf8'), '', 'so it is not tried for every question');
 });

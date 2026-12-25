@@ -27,6 +27,12 @@ test("a file that cannot go in is named, and the others go in", async () => {
   assert.match(big.said!, /^a\.txt: at most 8 MB a file and 12 MB in one message\. c\.txt: /);
 });
 
+test("many files that cannot go in give a short message", async () => {
+  const { next, said } = await addUploads([], [...Array.from({ length: 205 }, (_, i) => picked(`${i}.md`, `${i}`)), ...["a", "b", "c", "d", "e"].map(n => picked(`${n}.docx`, ""))]);
+  assert.equal(next.length, 200);
+  assert.equal(said, "At most 200 files in one message. a.docx is empty. b.docx is empty. And 3 more could not go in.");
+});
+
 test("a folder leaves out tools' files, secrets and what the AIs cannot read, and says so", async () => {
   const { next, said } = await addUploads([], [picked("site/a.js"), picked("site/node_modules/x/index.js"), picked("site/.env"), picked("site/logo.png", PNG), picked("site/old.docx", "PK\0"), picked("site/empty.txt", "")]);
   assert.deepEqual(paths(next), ["site/a.js", "site/logo.png"]);

@@ -5,6 +5,7 @@ export type Upload = { path: string; size: number; kind: "image" | "pdf" | "text
 export type Picked = { path: string; file: File };
 
 const MB = 1024 * 1024;
+const MOST_SAID = 3;
 const MOST_WALKED = 2000; // enough to know that a folder is too large
 const READABLE = "the AIs can read pictures (PNG, JPEG, GIF, WebP), PDF and text files. Save another kind as PDF first.";
 
@@ -67,7 +68,9 @@ export async function addUploads(current: Upload[], picked: Picked[]): Promise<{
     else if (left) said.push(`${name}: ${left} ${left === 1 ? "file was" : "files were"} left out: empty, too large, not readable for an AI, passwords and keys, or a tool's own files.`);
     add(uploads);
   }
-  return { next, said: said.length ? said.join(" ") : null };
+  const reasons = [...new Set(said)];
+  if (reasons.length > MOST_SAID) reasons.splice(MOST_SAID, reasons.length, `And ${reasons.length - MOST_SAID} more could not go in.`);
+  return { next, said: reasons.join(" ") || null };
 }
 
 async function walk(entry: FileSystemEntry, base: string, found: Picked[]): Promise<void> {

@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -12,6 +12,7 @@ const MB = 1024 * 1024;
 // What one turn can open: the newest message's files, then earlier ones while they fit.
 const TURN_FILES = 300;
 const TURN_BYTES = 24 * MB;
+const SHOWN = 5; // pictures that go in with the question; an AI opens the others itself when it needs them
 const DEVICE = /^(?:con|prn|aux|nul|com\d|lpt\d)(?=\.|$)/i; // names Windows keeps for itself
 
 // "site/src/a.js" with only characters every system can hold. A part such as ".." disappears, so it stays inside its folder.
@@ -53,15 +54,16 @@ const run = (command, args, cwd) => new Promise(resolve => {
 
 // Puts a PDF's text beside it, once, for the AIs that cannot open a PDF. False when it has none or no tool can read it.
 async function pdfText(file, settings) {
-  if (existsSync(`${file}.txt`)) return true;
+  if (existsSync(`${file}.txt`)) return statSync(`${file}.txt`).size > 0; // empty: a scan, tried before
   const empty = mkdtempSync(join(tmpdir(), 'ascend-pdf-')); // so nothing beside the PDF can shadow a module, and half a text is never kept
   const out = join(empty, 'text.txt');
   try {
     for (const [command, args] of pdfTools(file, out, settings)) {
       if (!await run(command, args, empty) || !existsSync(out)) continue;
-      if (!readFileSync(out, 'utf8').trim()) return false;
-      copyFileSync(out, `${file}.txt`);
-      return true;
+      const hasText = Boolean(readFileSync(out, 'utf8').trim());
+      if (hasText) copyFileSync(out, `${file}.txt`);
+      else writeFileSync(`${file}.txt`, '');
+      return hasText;
     }
     return false;
   } finally {
@@ -111,7 +113,7 @@ export class DeskFiles {
 
   // Copies what these messages carry into a folder for one turn, because an AI never works inside the brain. The last message
   // is the question. Each message's files are in a folder with its number, which stays the same for the whole chat.
-  // Null when there is nothing to open. of: message id -> its files there. images: the question's pictures.
+  // Null when there is nothing to open. of: message id -> its files there. images: the question's first pictures.
   async lay(id, messages) {
     const numbers = new Map(this.brain.chat(id).filter(m => m.files).map((m, i) => [m.id, i + 1]));
     const wanted = [];
@@ -140,6 +142,6 @@ export class DeskFiles {
       await close();
       throw error;
     }
-    return { dir, of, images: (of.get(messages.at(-1).id) ?? []).filter(f => f.kind === 'image').map(f => join(dir, f.path)), close };
+    return { dir, of, images: (of.get(messages.at(-1).id) ?? []).filter(f => f.kind === 'image').slice(0, SHOWN).map(f => join(dir, f.path)), close };
   }
 }
