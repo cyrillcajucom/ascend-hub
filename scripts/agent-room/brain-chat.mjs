@@ -189,6 +189,7 @@ export class DeskChat {
   claudeTrouble(why) {
     const until = this.coolingUntil.claude;
     if (why === 'at its limit') return `Claude is at its limit until ${until - this.now() > 20 * 60 * 60_000 ? `${new Date(until).toLocaleDateString('en-GB', { weekday: 'long' })} ` : ''}${clock(until)}.`;
+    if (why === 'not signed in') return `Claude is not signed in on this PC. Run this in a PowerShell window, then ask again: \`& "${this.settings.agents.claude.command}" auth login\`.`;
     return why === 'not installed' ? 'Claude\'s command-line tool is not installed on this PC.' : `Claude could not answer: ${why}.`;
   }
 
@@ -323,6 +324,7 @@ export class DeskChat {
     if (result.timedOut) return 'timed out';
     const text = [...errors, result.stderr, result.error].filter(Boolean).join('\n');
     if (/\bENOENT\b|Cannot find module/.test(text)) return 'not installed';
+    if (/failed to authenticate|not logged in|please run \/login/i.test(text)) return 'not signed in';
     if (RATE_LIMITED.test(text)) {
       this.limited[agent] = (this.limited[agent] ?? 0) + 1;
       this.coolingUntil[agent] = Date.parse(retryTime(text, this.quotaOf?.(agent), this.now(), this.limited[agent]));

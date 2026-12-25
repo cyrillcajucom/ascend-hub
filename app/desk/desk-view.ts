@@ -31,7 +31,7 @@ export function fullName(path: Pick<DeskPath, "name" | "parent">, paths: DeskPat
   return parent ? `${parent.name} / ${path.name}` : path.name;
 }
 
-const SENTENCES: Record<string, string> = { "at its limit": "was at its limit", "not installed": "is not installed" };
+const SENTENCES: Record<string, string> = { "at its limit": "was at its limit", "not installed": "is not installed", "not signed in": "is not signed in" };
 const AS_IT_IS = ["timed out", "gave no answer", "asked for a stronger model", "ran a command Hub does not allow"];
 const whyNot = ({ agent, why }: { agent: AgentId; why: string }) =>
   `${DESK_NAMES[agent]} ${SENTENCES[why] ?? (AS_IT_IS.includes(why) ? why : `failed: ${why.replace(/\.$/, "")}`)}.`;

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,6 +28,18 @@ test('default settings point at the verified executables', () => {
   assert.equal(s.buildsRoot, 'D:\\ascend-builds');
   assert.equal(defaultSettings({ ASCEND_BUILDS_ROOT: 'E:\\b' }).buildsRoot, 'E:\\b');
   assert.deepEqual(s.timeouts, { chat: 180000, build: 900000, debate: 600000, check: 900000 });
+});
+
+test('Claude is found where npm puts it, and else where its own installer does', () => {
+  const home = mkdtempSync(join(tmpdir(), 'ascend-home-'));
+  const env = { APPDATA: join(home, 'roaming'), USERPROFILE: home };
+  const put = file => { mkdirSync(join(file, '..'), { recursive: true }); writeFileSync(file, ''); return file; };
+  const npm = join(env.APPDATA, 'npm', 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe');
+  assert.equal(defaultSettings(env).agents.claude.command, npm, 'neither is there');
+  const own = put(join(home, '.local', 'bin', 'claude.exe'));
+  assert.equal(defaultSettings(env).agents.claude.command, own);
+  put(npm);
+  assert.equal(defaultSettings(env).agents.claude.command, npm);
 });
 
 test('mergeSettings overrides per agent without dropping defaults', () => {

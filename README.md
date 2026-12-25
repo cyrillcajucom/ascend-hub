@@ -230,7 +230,7 @@ The big CRT on the home screen is a working television. Click its upper knob to 
 - **Windows 10 or 11** for the desktop launcher and the CLI status adapters. The web app itself also runs on macOS and Linux.
 - For the Agent Room, the agent CLIs installed and signed in:
   - [Codex CLI](https://github.com/openai/codex) (`npm i -g @openai/codex`, then `codex login`)
-  - [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`npm i -g @anthropic-ai/claude-code`, then sign in inside `claude`)
+  - [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (its own installer or `npm i -g @anthropic-ai/claude-code`, then `claude auth login`)
   - Antigravity CLI (`agy`)
 - Optional: a running [Ascend Core](https://github.com/cyrillcajucom/ascend-core) for live shelf status, and [Ascend Vision](https://github.com/cyrillcajucom/ascend-vision) for voice gates.
 

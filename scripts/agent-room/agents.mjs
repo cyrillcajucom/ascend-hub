@@ -11,6 +11,9 @@ export const CLAUDE_ALLOWED_TOOLS = ['Bash(node:*)', 'Bash(npm:*)', 'Bash(npx:*)
 
 export function defaultSettings(env = process.env) {
   const npmModules = join(env.APPDATA ?? '', 'npm', 'node_modules');
+  // Claude comes from npm or from its own installer, which puts it here and not always on PATH.
+  const npmClaude = join(npmModules, '@anthropic-ai', 'claude-code', 'bin', 'claude.exe');
+  const ownClaude = join(env.USERPROFILE ?? env.HOME ?? '', '.local', 'bin', 'claude.exe');
   return {
     buildsRoot: env.ASCEND_BUILDS_ROOT ?? 'D:\\ascend-builds',
     // The Desk's paths, notes and chats: plain files, one folder per path.
@@ -31,7 +34,7 @@ export function defaultSettings(env = process.env) {
     timeouts: { chat: 180_000, build: 900_000, debate: 600_000, check: 900_000 },
     agents: {
       codex: { command: process.execPath, prefixArgs: [join(npmModules, '@openai', 'codex', 'bin', 'codex.js')], model: 'gpt-6-astra' },
-      claude: { command: join(npmModules, '@anthropic-ai', 'claude-code', 'bin', 'claude.exe'), prefixArgs: [] },
+      claude: { command: !existsSync(npmClaude) && existsSync(ownClaude) ? ownClaude : npmClaude, prefixArgs: [] },
       agy: { command: join(env.LOCALAPPDATA ?? '', 'agy', 'bin', 'agy.exe'), prefixArgs: [] },
     },
   };

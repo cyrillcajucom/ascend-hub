@@ -116,6 +116,15 @@ test('a missing tool is named', async () => {
   assert.match((await ask(executive, 'hi')).text, /^Claude's command-line tool is not installed on this PC\. Reminders, Today/);
 });
 
+test('a Claude that is signed out says how to sign in', async () => {
+  const expired = { type: 'result', is_error: true, result: 'Failed to authenticate: OAuth session expired and could not be refreshed' };
+  const { ask, executive, settings } = desk(({ emit }) => { emit(expired); return { ok: false }; });
+  settings.agents.claude.command = 'C:\\Some One\\claude.exe';
+  const answer = await ask(executive, 'hi');
+  assert.match(answer.text, /^Claude is not signed in on this PC\. Run this in a PowerShell window, then ask again: `& "C:\\Some One\\claude\.exe" auth login`\. Reminders, Today/);
+  assert.deepEqual(answer.tried.map(t => t.why), ['not signed in']);
+});
+
 test('a short question gets the quick model although the Executive reads every path', async () => {
   const { ask, executive } = desk(() => ({ text: 'ok' }));
   const answer = await ask(executive, 'what is on today?');

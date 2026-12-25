@@ -14,6 +14,7 @@ test("the line under an answer says who answered and why not the first choice", 
   const tried = (why: string) => answeredBy({ ...base, tried: [{ agent: "agy", model: "x", why }] });
   assert.equal(tried("at its limit"), "Codex, quick (picked by Auto). Gemini was at its limit.");
   assert.equal(tried("not installed"), "Codex, quick (picked by Auto). Gemini is not installed.");
+  assert.equal(tried("not signed in"), "Codex, quick (picked by Auto). Gemini is not signed in.");
   assert.equal(tried("asked for a stronger model"), "Codex, quick (picked by Auto). Gemini asked for a stronger model.");
   assert.equal(tried("model not found."), "Codex, quick (picked by Auto). Gemini failed: model not found.");
   assert.equal(answeredBy({ ...base, tried: [{ agent: "agy", model: "x", why: "timed out" }, { agent: "claude", model: "y", why: "gave no answer" }] }),
