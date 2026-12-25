@@ -95,6 +95,16 @@ test('the proof stays small: eight files, and of a long one the part around the 
   assert.equal(files[0].text.split('\n')[0], `line ${files[0].from}`);
 });
 
+test('one very long line neither holds up the room nor fills the card', () => {
+  const data = 'QUJD+0h/'.repeat(10_000);
+  const started = performance.now();
+  const { lines, files } = proof({ output: `${data} Error: too big at src/a.js:3:1 ${data}`, read: path => (path === 'src/a.js' ? 'x' : null), writerOf: () => null });
+  assert.ok(performance.now() - started < 1000, `${Math.round(performance.now() - started)} ms`);
+  assert.deepEqual(files.map(f => f.path), ['src/a.js']);
+  assert.equal(lines.length, 1);
+  assert.ok(lines[0].length <= 500 && lines[0].includes('Error: too big at src/a.js:3:1'));
+});
+
 test('failing lines come with what stands around them; without any the end of the output is shown', () => {
   const output = ['1', '2', '3', 'AssertionError: no', '5', '6', '7', '0 errors', '9'].join('\n');
   assert.deepEqual(failingLines(output), ['2', '3', 'AssertionError: no', '5', '6']);

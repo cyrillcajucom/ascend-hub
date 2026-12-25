@@ -112,18 +112,18 @@ test('pauses that say it all themselves have no card', () => {
 });
 
 // One AI at work in a project whose check stays red.
-async function solo(body = {}, check = 'node check.js') {
+async function solo(body = {}, check = 'node check.js', slowGuess = null) {
   const { dataDir, buildsRoot } = tempRoom();
   const files = { 'check.js': 'const { readFileSync } = require("fs");\nif (readFileSync("a.txt", "utf8").trim() !== "good") { console.error("Error: a.txt is not good"); process.exit(1); }\n' };
   let i = 0;
-  const runTurn = fakeRunTurn(({ stage }) => ({
+  const runTurn = fakeRunTurn(({ stage, signal }) => ({
     plan: { text: json({ tasks: [{ title: 'One', assignee: 'claude', description: 'a' }] }) }, build: { text: 'ok', files: { ...files, 'a.txt': `bad ${stage === 'build' ? ++i : 0}\n` } },
-    reassign: { text: json({ action: 'skip' }) }, finish: { text: 'Done.' },
+    reassign: { text: json({ action: 'skip' }) }, finish: { text: 'Done.' }, null: stage ? null : slowGuess?.(signal), // a guess has no stage
   })[stage] ?? { text: json({ part: 0, cause: 'c', hint: 'h' }) });
   const session = RoomSession.create({ dataDir, settings: testSettings(buildsRoot), runTurn }, { project: 'app', task: 'Make it good', check, roles: { orchestrator: 'codex', coders: ['claude'], reviewer: null }, ...body });
   await session.kick();
   await session.gate({ gate: 'plan', decision: 'approve' });
-  await session.guessed;
+  if (!slowGuess) await session.guessed;
   return { session, dataDir };
 }
 
@@ -144,6 +144,21 @@ test('a skipped task has its card at the result, and a result the owner refused 
   assert.equal(fine.session.view().wentWrong, null);
   await fine.session.gate({ gate: 'result', decision: 'reject' });
   assert.equal(fine.session.view().wentWrong.title, 'You rejected the result');
+});
+
+test('a guess still being written ends when the owner accepts', async () => {
+  const asked = [];
+  const { session } = await solo({}, undefined, signal => new Promise(resolve => {
+    asked.push(signal);
+    signal.addEventListener('abort', () => resolve({ ok: false, aborted: true }));
+  }));
+  const { guessed } = session;
+  assert.equal(session.view().wentWrong.thinking, 'codex');
+  await session.gate({ gate: 'result', decision: 'accept' });
+  assert.equal(asked[0].aborted, true);
+  await guessed;
+  assert.equal(asked.length, 1, 'no other AI is asked instead');
+  assert.deepEqual([session.state.stage, session.view().wentWrong.thinking], ['done', null]);
 });
 
 test('a kept case fails again from its own files alone', async () => {

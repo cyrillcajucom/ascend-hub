@@ -1589,10 +1589,12 @@ export class RoomSession {
       this.keepNotes(decision, memory);
       this.say('room', `Owner ${decision === 'accept' ? 'accepted' : 'rejected'} the result.`);
     }
-    if (TERMINAL.has(state.stage)) this.keepPage(decision);
+    if (TERMINAL.has(state.stage)) {
+      this.dropGuess();
+      this.keepPage(decision);
+    }
     if (refused) {
       addTrouble(state, { kind: 'owner', why: 'You rejected the result.', ...refused });
-      this.dropGuess();
       this.explain({ guess: false });
     }
     this.save();

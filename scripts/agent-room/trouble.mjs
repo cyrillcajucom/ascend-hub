@@ -7,6 +7,7 @@ const MAX_TROUBLES = 60;
 const MAX_WHY = 1500;
 const MAX_FILES = 8;
 const MAX_FILE_CHARS = 12_000;
+const MAX_LINE = 500;
 const LONG_FILE = 4000; // of a longer one only the part around the failing line is shown
 
 // The kinds that end when the same work gets a good turn.
@@ -107,11 +108,14 @@ const FAILS = /error|fail|not ok|✖|✗|×|expected|assert|exception|traceback|
 const NONE = /\b(?:0|no) (?:errors?|failures?|failed)\b|\bfail(?:ed|ures?)?:? 0\b/i;
 const COUNTS = /^(?:ℹ|#) (?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms) [\d.]+$/; // the end of a Node test run
 
+// A line can be hundreds of KB of data; of such a one only the part around the failure is kept.
+const short = line => (line.length > MAX_LINE ? line.slice(Math.max(0, line.search(FAILS) - 100)).slice(0, MAX_LINE) : line);
+
 // The lines that look like a failure with two around each, else the end of the output.
 export function failingLines(output, max = 30) {
   const lines = String(output).replace(COLOURS, '').split(/\r?\n/).filter(l => l.trim() && !COUNTS.test(l));
   const hits = new Set(lines.flatMap((line, i) => (FAILS.test(line) && !NONE.test(line) ? [i - 2, i - 1, i, i + 1, i + 2] : [])));
-  return hits.size ? lines.filter((_, i) => hits.has(i)).slice(0, max) : lines.slice(-max);
+  return (hits.size ? lines.filter((_, i) => hits.has(i)).slice(0, max) : lines.slice(-max)).map(short);
 }
 
 const escaped = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -126,7 +130,8 @@ export function relativeOutput(output, roots) {
   return text;
 }
 
-const NAMED = /(?<![\w@./\\:~-])((?:\.[\\/])?[\w@+-][\w@.+\\/-]*\.[A-Za-z][A-Za-z0-9]{0,4})(?:", line (\d+)|[:(](\d+))?/g;
+// Whatever may be inside a name must not stand before it: then each run of such characters is tried once, however long it is.
+const NAMED = /(?<![\w@+./\\:~-])((?:\.[\\/])?[\w@+-][\w@.+\\/-]*\.[A-Za-z][A-Za-z0-9]{0,4})(?:", line (\d+)|[:(](\d+))?/g;
 const ENDINGS = ['', '.js', '.ts', '.mjs', '.tsx', '.jsx', '.cjs', '.py', '/index.js', '/index.ts', '/index.tsx'];
 
 function importsOf(path, text) {
