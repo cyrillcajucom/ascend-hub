@@ -74,7 +74,8 @@ export function mergeSettings(base, override = {}, warn = console.warn) {
 // connectors: the session's MCP servers (see connectors.mjs); Antigravity cannot take them per turn.
 // addDirs: other folders a read turn may look at (a session's other repo worktrees).
 // chat: a Desk turn. It runs without the owner's plugins, leaves nothing in the CLI's own history, and Claude can only
-// open files when the path has a project folder (chat.files).
+// open files when the path has a project folder or the owner attached some (chat.files). chat.images: the question's pictures,
+// which Codex takes with the prompt; the others open them as files.
 // resume: the id of an earlier conversation (events.mjs, conversationId) to go on with; the prompt is then its next message.
 export function buildInvocation(agentId, mode, prompt, { cwd, settings, outFile, subagents = true, connectors = [], addDirs = [], chat, resume }) {
   const agent = settings.agents[agentId];
@@ -92,7 +93,7 @@ export function buildInvocation(agentId, mode, prompt, { cwd, settings, outFile,
       // `exec resume` takes fewer flags: the sandbox and the folder must come before it.
       args: resume
         ? [...agent.prefixArgs, 'exec', '--sandbox', edit ? 'workspace-write' : 'read-only', '--skip-git-repo-check', '-C', cwd, 'resume', ...model, '--json', '-o', outFile, ...mcp, resume, '-']
-        : [...agent.prefixArgs, 'exec', ...model, '--sandbox', edit ? 'workspace-write' : 'read-only', '--skip-git-repo-check', ...(chat ? ['--ephemeral'] : []), ...lean, '--json', '-C', cwd, '-o', outFile, ...mcp, '-'],
+        : [...agent.prefixArgs, 'exec', ...model, '--sandbox', edit ? 'workspace-write' : 'read-only', '--skip-git-repo-check', ...(chat ? ['--ephemeral'] : []), ...lean, ...(chat?.images ?? []).flatMap(file => ['-i', file]), '--json', '-C', cwd, '-o', outFile, ...mcp, '-'],
       stdin: prompt,
       outFile,
       stream: 'codex',

@@ -234,8 +234,10 @@ export class Brain {
     return [...messages.values()];
   }
 
+  newId() { return `m-${hex(6)}`; }
+
   append(id, entry) {
-    const message = { id: `m-${hex(6)}`, at: new Date().toISOString(), ...entry };
+    const message = { id: this.newId(), at: new Date().toISOString(), ...entry };
     this.addLine(id, message);
     return message;
   }

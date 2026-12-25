@@ -39,8 +39,9 @@ import { canStart, decideWay } from './way.mjs';
 import { PROBE_TTL_MS, defaultTask, needsOwner, sessionsEnded, sessionsToday, trayView } from './tray.mjs';
 
 const MAX_BODY = 64 * 1024;
-// Starting a session may carry attachments: 12 MB of files, base64-encoded.
+// Starting a session or writing in a Desk chat may carry attachments: 12 MB of files, base64-encoded.
 const MAX_START_BODY = 17 * 1024 * 1024;
+const TAKES_FILES = /^POST \/(?:sessions|desk\/paths\/[a-z0-9-]+\/chat)$/;
 
 export async function probeAgent(agentId, settings, runTurn = realRunTurn, onEvent) {
   // From the builds folder, like every session turn, so a per-folder trust prompt or setting shows up here first.
@@ -184,7 +185,7 @@ function readSession(dataDir, id) {
 }
 
 const STATUS_FOR = { SKILL_SCAN: 409, SKILL_EXISTS: 409, BODY_TOO_LARGE: 413, PROJECT_EXISTS: 409, SKILL_PICK: 409, SKILL_FETCH_FAILED: 502, GITHUB_FAILED: 502, REVIEW_POSTED: 409, WHY_NOT_NOW: 409, NOTHING_WENT_WRONG: 409, CASE_GONE: 409,
-  PATH_UNKNOWN: 404, ACTION_UNKNOWN: 404, PATH_ARCHIVED: 409, PATH_BUSY: 409, NOTES_CHANGED: 409, PATH_NOT_ARCHIVED: 409, PATH_HAS_CHILDREN: 409, NOTE_GONE: 409, NOTHING_TO_RETRY: 409, QUESTION_CLOSED: 409, ACTION_CLOSED: 409,
+  PATH_UNKNOWN: 404, FILE_UNKNOWN: 404, ACTION_UNKNOWN: 404, PATH_ARCHIVED: 409, PATH_BUSY: 409, NOTES_CHANGED: 409, PATH_NOT_ARCHIVED: 409, PATH_HAS_CHILDREN: 409, NOTE_GONE: 409, NOTHING_TO_RETRY: 409, QUESTION_CLOSED: 409, ACTION_CLOSED: 409,
   PROJECT_UNKNOWN: 404, ITEM_UNKNOWN: 404, PAGE_NOT_EMPTY: 409, DESCRIBE_BUSY: 409,
   TASK_UNKNOWN: 404, REMINDER_UNKNOWN: 404, ENTRY_UNKNOWN: 404, PATH_FIXED: 409, TRACKER_UNAVAILABLE: 409, TASKS_UNREADABLE: 409, REMINDERS_UNREADABLE: 409 };
 
@@ -381,8 +382,9 @@ export async function startRoomServer({ dataDir, settings, runTurn: runCli = rea
     if (req.headers['x-ascend-viewer'] === '1') lastViewerAt = new Date().toISOString();
     try {
       const route = `${req.method} ${new URL(req.url, 'http://room').pathname}`;
-      const body = req.method === 'POST' ? await readBody(req, route === 'POST /sessions' ? MAX_START_BODY : MAX_BODY) : null;
+      const body = req.method === 'POST' ? await readBody(req, TAKES_FILES.test(route) ? MAX_START_BODY : MAX_BODY) : null;
       const answer = deskRoute({ brain, desk, settings, tasks, reminders, trackers, briefs, agentRoom: room.now(), quota, now: now() }, req.method, new URL(req.url, 'http://room').pathname, body);
+      if (answer?.file) return sendBytes(answer.file.bytes, answer.file.type, answer.file.name, true, { 'x-content-type-options': 'nosniff' });
       if (answer) return send(answer.status, answer.body);
       // The launcher's tray remote: never probes unless asked to refresh readiness that has gone stale.
       if (route === 'GET /tray') {
@@ -606,6 +608,7 @@ export async function startRoomServer({ dataDir, settings, runTurn: runCli = rea
     server.listen(port, '127.0.0.1', resolveListen);
   });
   // Only the process that owns the port may probe, restore or touch a project: a duplicate must fail first.
+  await desk.files.clear();
   refreshProbes();
   const queueTimer = setInterval(runQueue, queueMs);
   queueTimer.unref();

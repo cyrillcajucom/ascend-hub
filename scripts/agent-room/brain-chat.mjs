@@ -6,6 +6,7 @@ import { buildInvocation, runTurn as realRunTurn } from './agents.mjs';
 import { briefPrompt, consultPrompt, deskPrompt, DESK_NAMES, MAX_MESSAGE, parseReply, teamPrompt } from './brain-prompt.mjs';
 import { EXECUTIVE, fullName } from './brain.mjs';
 import { isGeneral, savedAnswer } from './cache.mjs';
+import { cleanUpload, DeskFiles } from './desk-files.mjs';
 import { errorText, RATE_LIMITED, shellCommands } from './events.mjs';
 import { dangerousCommand } from './guard.mjs';
 import { agentOrder, LEVELS, pickLevel, withModel } from './models.mjs';
@@ -25,6 +26,7 @@ const clock = ms => new Date(ms).toTimeString().slice(0, 5);
 export class DeskChat {
   constructor({ brain, settings, actions, runTurn = realRunTurn, quotaOf, stateOf, onQuota, now = Date.now }) {
     Object.assign(this, { brain, settings, actions, runTurn, quotaOf, stateOf, onQuota, now });
+    this.files = new DeskFiles(brain, settings);
     this.turns = new Map(); // path id -> { since, agent, controller, done }
     this.running = 0;
     this.waiting = [];
@@ -43,24 +45,34 @@ export class DeskChat {
 
   settled(id) { return this.turns.get(id)?.done ?? Promise.resolve(); }
 
-  ask(id, { text, level = 'auto' } = {}) {
-    if (typeof text !== 'string' || !text.trim() || text.length > MAX_MESSAGE) throw roomError('MESSAGE_INVALID', `A message is 1 to ${MAX_MESSAGE} characters.`);
+  // files: what the owner attached, as { path, data: base64 }. A message may be only files.
+  ask(id, { text, level = 'auto', files: upload } = {}) {
+    if (typeof text !== 'string' || (!text.trim() && !upload?.length) || text.length > MAX_MESSAGE) throw roomError('MESSAGE_INVALID', `A message is 1 to ${MAX_MESSAGE} characters.`);
     if (level !== 'auto' && !LEVELS.includes(level)) throw roomError('MESSAGE_INVALID', 'The level is auto, quick, normal or hard.');
+    const attached = cleanUpload(upload);
     this.checkFree(id);
     const said = text.trim();
-    const { about, ...short } = this.actions.short(id, said, this.now()) ?? {};
-    const message = this.brain.append(id, { from: 'you', text: said, ...(level === 'auto' ? {} : { level }), ...(about ? { sources: about } : {}) });
+    // Only an AI can look at a file, so a message with one is never a short entry or an old question.
+    const { about, ...short } = (!attached.length && this.actions.short(id, said, this.now())) || {};
+    const message = this.keep(id, { from: 'you', text: said, ...(level === 'auto' ? {} : { level }), ...(about ? { sources: about } : {}) }, attached);
     if (short.text) {
       this.brain.append(id, { from: 'hub', short: true, ...short });
       this.brain.save(`desk: ${id}`);
       return message;
     }
-    const saved = level === 'auto' ? savedAnswer(this.brain, said, this.now()) : null;
+    const saved = level === 'auto' && !attached.length ? savedAnswer(this.brain, said, this.now()) : null;
     if (saved) {
       this.brain.append(id, this.copyOf(saved, id));
       this.brain.save(`desk: ${id}`);
     } else this.start(id, turn => this.reply(id, message, turn));
     return message;
+  }
+
+  // Adds a message of the owner to the chat, after its files.
+  keep(id, message, attached) {
+    if (!attached.length) return this.brain.append(id, message);
+    const messageId = this.brain.newId();
+    return this.brain.append(id, { id: messageId, ...message, files: this.files.save(id, messageId, attached) });
   }
 
   // An answer from another chat is as private as that chat and everything it was drawn from.
@@ -200,7 +212,7 @@ export class DeskChat {
     const path = executive ? { ...this.brain.get(id), targets: this.actions.targets() } : this.brain.get(id);
     const allowed = this.brain.readers(id);
     const auto = !question.level;
-    let level = question.level ?? pickLevel(question.text, { sources: executive ? 0 : this.brain.sources(id).length, code: Boolean(path.repo) });
+    let level = question.level ?? pickLevel(question.text, { sources: executive ? 0 : this.brain.sources(id).length, code: Boolean(path.repo || question.files) });
     // Whether the next one who asks this may get the same answer. The AI says so itself (see deskPrompt).
     const mayBeSaved = !path.repo && !question.via && isGeneral(question.text, this.brain.list().map(p => p.name));
     const tried = [];
@@ -219,7 +231,8 @@ export class DeskChat {
         if (!view) continue; // unticked while another AI was trying
         const choice = this.settings.models[level][agent];
         turn.agent = agent;
-        const result = await this.runOnce(agent, choice, { path, view, question, mayAskStronger, mayBeSaved, signal: turn.controller.signal });
+        const save = mayBeSaved && ![...view.chat, question].some(m => m.files); // "the same for anybody" cannot hold for the owner's own files
+        const result = await this.runOnce(agent, choice, { path, view, question, mayAskStronger, mayBeSaved: save, signal: turn.controller.signal });
         if (turn.controller.signal.aborted) return null;
         if (result.reply?.stronger && mayAskStronger) {
           tried.push({ agent, model: choice.model, why: STRONGER });
@@ -230,7 +243,7 @@ export class DeskChat {
           const { text, actions, general } = result.reply;
           const done = actions.map(a => this.actions.perform(id, a, { said: view.said, asked: question.text, keep: true, drew: view.drew, now: this.now() }));
           return { from: agent, text, level, auto, model: choice.model, ...(view.drew.length ? { sources: view.drew } : {}), ...(done.length ? { actions: done } : {}),
-            ...(mayBeSaved ? { asked: question.id, general: general && !actions.length } : {}) };
+            ...(save ? { asked: question.id, general: general && !actions.length } : {}) };
         }
         tried.push({ agent, model: choice.model, why: result.why });
       }
@@ -281,17 +294,24 @@ export class DeskChat {
 
   // One AI's try: { reply } or { why }.
   async runOnce(agent, choice, { path, view, question, mayAskStronger, mayBeSaved, signal }) {
-    const prompt = deskPrompt({ path, parentName: path.parent && this.brain.get(path.parent).name, ...view, question: question.text, agent, mayAskStronger, mayBeSaved, now: new Date(this.now()) });
-    const result = await this.runAgent(agent, choice, { prompt, repo: path.repo, signal });
-    if (result.why) return result;
-    const reply = parseReply(result.text, path);
-    return reply.text || reply.actions.length || (reply.stronger && mayAskStronger) ? { reply } : { why: 'gave no answer' };
+    const laid = await this.files.lay(path.id, [...view.chat, question]);
+    try {
+      const withFiles = m => (m.files ? { ...m, attached: laid?.of.get(m.id) } : m);
+      const prompt = deskPrompt({ path, parentName: path.parent && this.brain.get(path.parent).name, ...view, chat: view.chat.map(withFiles), question: withFiles(question),
+        attachments: laid && { dir: laid.dir, own: !path.repo }, agent, mayAskStronger, mayBeSaved, now: new Date(this.now()) });
+      const result = await this.runAgent(agent, choice, { prompt, repo: path.repo, files: laid, signal });
+      if (result.why) return result;
+      const reply = parseReply(result.text, path);
+      return reply.text || reply.actions.length || (reply.stronger && mayAskStronger) ? { reply } : { why: 'gave no answer' };
+    } finally {
+      await laid?.close();
+    }
   }
 
-  // Runs one read-only turn of a command-line tool: { text } or { why }.
-  async runAgent(agent, choice, { prompt, repo, signal }) {
+  // Runs one read-only turn of a command-line tool: { text } or { why }. files: see DeskFiles.lay.
+  async runAgent(agent, choice, { prompt, repo, files = null, signal }) {
     // Never inside the brain or a Hub checkout: an AI started there would pick up other paths' files or Hub's own instructions.
-    const cwd = repo ?? join(this.settings.buildsRoot, '.desk');
+    const cwd = repo ?? files?.dir ?? join(this.settings.buildsRoot, '.desk');
     if (!repo) mkdirSync(cwd, { recursive: true });
     const outFile = join(tmpdir(), `ascend-desk-${randomBytes(6).toString('hex')}.txt`);
     const controller = new AbortController();
@@ -309,7 +329,8 @@ export class DeskChat {
       }
     };
     try {
-      const invocation = buildInvocation(agent, 'read', prompt, { cwd, settings: withModel(this.settings, agent, choice), outFile, subagents: false, chat: { files: Boolean(repo) } });
+      const invocation = buildInvocation(agent, 'read', prompt, { cwd, settings: withModel(this.settings, agent, choice), outFile, subagents: false,
+        addDirs: repo && files ? [files.dir] : [], chat: { files: Boolean(repo || files), images: files?.images } });
       const result = await this.runTurn(invocation, { cwd, timeoutMs: this.settings.timeouts.chat, signal: AbortSignal.any([signal, controller.signal]), onEvent });
       if (blocked) return { why: 'ran a command Hub does not allow' };
       if (!result.ok) return { why: this.failure(agent, result, errors) };

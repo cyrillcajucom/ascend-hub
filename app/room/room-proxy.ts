@@ -27,7 +27,7 @@ export async function forwardToRoom(path: string, init: { method?: string; body?
 }
 
 // The room's own path for a Desk request, or null for anything that is not one: the catch-all route must not open the rest of the room.
-const DESK_PATH = /^\/desk(?:\/briefs|\/paths(?:\/[a-z0-9-]+(?:\/(?:notes|chat|retry|act|items|delete))?)?)?$/;
+const DESK_PATH = /^\/desk(?:\/briefs|\/paths(?:\/[a-z0-9-]+(?:\/(?:notes|chat|retry|act|items|delete|files\/m-[0-9a-f]{12}\/\d{1,3}))?)?)?$/;
 export function deskPath(url: string): string | null {
   const { pathname } = new URL(url);
   const path = pathname.startsWith("/api/room/") ? pathname.slice("/api/room".length) : "";

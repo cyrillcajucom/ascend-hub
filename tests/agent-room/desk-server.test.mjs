@@ -74,6 +74,38 @@ test('add two paths, chat in one, and find everything again after a restart', as
   assert.equal((await again.call('GET', '/desk')).body.paths.length, 3);
 });
 
+test('a photo and a folder go in with a message and come back as they were', async t => {
+  const { room, call, make, answered } = await boot(t);
+  const work = await make({ name: 'Work' });
+  const png = Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), Buffer.alloc(3 * 1024 * 1024, 7)]);
+  const files = [{ path: 'ssd.png', data: png.toString('base64') }, { path: 'site/page.html', data: Buffer.from('<script>1</script>').toString('base64') }];
+  const { status, body } = await call('POST', `/desk/paths/${work.id}/chat`, { text: '', files });
+  assert.equal(status, 202, 'more than an ordinary message may weigh');
+  await answered(work.id);
+  const get = (n, id = work.id) => fetch(`http://127.0.0.1:${room.port}/desk/paths/${id}/files/${body.message.id}/${n}`, { headers: { authorization: `Bearer ${room.token}` } });
+  const photo = await get(0);
+  assert.deepEqual([photo.status, photo.headers.get('content-type'), Buffer.from(await photo.arrayBuffer()).equals(png)], [200, 'image/png', true]);
+  const page = await get(1);
+  assert.equal(page.headers.get('content-type'), 'text/plain; charset=utf-8', 'a page the owner attached never runs');
+  assert.match(page.headers.get('content-disposition'), /^inline; filename="page\.html"/);
+  for (const [n, id] of [[2], [0, 'executive']]) assert.equal((await get(n, id)).status, 404);
+  const refused = await call('POST', `/desk/paths/${work.id}/chat`, { text: 'x', files: [{ path: 'a.docx', data: Buffer.from([80, 75, 0]).toString('base64') }] });
+  assert.deepEqual([refused.status, refused.body.error], [400, 'ATTACHMENT_TYPE']);
+  assert.match(refused.body.message, /a\.docx: the AIs can read pictures/);
+  assert.equal((await call('POST', `/desk/paths/${work.id}/notes`, { text: 'x'.repeat(70_000), version: '' })).status, 413, 'only a message may be this large');
+});
+
+test('copies left by a turn that Hub was closed in are gone after a start, but not when a second room fails to start', async t => {
+  const temp = tempRoom();
+  const left = join(temp.buildsRoot, '.desk-files', 'abc');
+  mkdirSync(left, { recursive: true });
+  const { room } = await boot(t, { temp });
+  await until(() => !existsSync(left));
+  mkdirSync(left, { recursive: true });
+  await assert.rejects(boot(t, { temp, port: room.port }), { code: 'EADDRINUSE' });
+  assert.ok(existsSync(left), 'a running turn may be using it');
+});
+
 test('a stale notes version is refused and brings the newer notes', async t => {
   const { call, make } = await boot(t);
   const work = await make({ name: 'Work' });

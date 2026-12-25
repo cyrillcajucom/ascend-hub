@@ -3,10 +3,11 @@ import { listDebateFolders, roomError } from './paths.mjs';
 import { projectKey } from './project-page.mjs';
 
 const PATHS = /^\/desk\/paths\/([a-z0-9-]+)(?:\/(notes|chat|retry|act|items|delete))?$/;
+const FILE = /^\/desk\/paths\/([a-z0-9-]+)\/files\/(m-[0-9a-f]{12})\/(\d{1,3})$/;
 const MAX_MESSAGES = 200;
 const invalid = () => roomError('ITEM_INVALID', 'An item is changed with its list, its ref and what to do: done, open or remove.');
 
-// The Desk's requests as { status, body }, or null when the request is not one of them. Errors are thrown with a code.
+// The Desk's requests as { status, body }, an attached file as { file }, or null when the request is not one of them. Errors are thrown with a code.
 // Everything the owner changes here also goes into the brain's local history. agentRoom: what the Agent Room does now;
 // quota: the plan limits read last; now: the time in ms.
 export function deskRoute({ brain, desk, settings, tasks, reminders, trackers, briefs, agentRoom, quota, now }, method, pathname, body) {
@@ -37,6 +38,8 @@ export function deskRoute({ brain, desk, settings, tasks, reminders, trackers, b
     brain.save(`desk: new path ${path.id}`);
     return { status: 201, body: { path } };
   }
+  const [, holder, message, n] = (method === 'GET' && FILE.exec(pathname)) || [];
+  if (holder) return { file: desk.files.read(brain.get(holder).id, message, Number(n)) };
   const [, id, verb] = PATHS.exec(pathname) ?? [];
   if (!id) return null;
   if (method === 'GET' && !verb) {

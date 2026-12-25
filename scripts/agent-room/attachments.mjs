@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { TYPES } from './file-kinds.mjs';
 import { roomError } from './paths.mjs';
 import { excludeFromGit } from './project.mjs';
 
@@ -9,18 +10,6 @@ export const ATTACH_DIR = '.ascend/attachments';
 const MAX_FILES = 5;
 const MAX_FILE = 8 * 1024 * 1024;
 const MAX_TOTAL = 12 * 1024 * 1024;
-
-// What each allowed extension must start with; text files must simply hold no NUL byte.
-const TYPES = {
-  png: { kind: 'image', ok: b => b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) },
-  jpg: { kind: 'image', ok: b => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
-  jpeg: { kind: 'image', ok: b => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
-  gif: { kind: 'image', ok: b => b.subarray(0, 4).toString('latin1') === 'GIF8' },
-  webp: { kind: 'image', ok: b => b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP' },
-  pdf: { kind: 'pdf', ok: b => b.subarray(0, 5).toString('latin1') === '%PDF-' },
-  md: { kind: 'text', ok: b => !b.includes(0) },
-  txt: { kind: 'text', ok: b => !b.includes(0) },
-};
 
 // The owner's uploads ({ name, data: base64 }) checked: at most 5, an allowed extension whose bytes match it,
 // 8 MB each and 12 MB in all. Names are reduced to safe characters and made unique.
@@ -32,7 +21,7 @@ export function cleanAttachments(list) {
   return list.map(item => {
     const raw = typeof item?.name === 'string' ? item.name.split(/[\\/]/).pop() : '';
     const ext = /\.([a-z0-9]+)$/i.exec(raw)?.[1].toLowerCase();
-    const type = TYPES[ext];
+    const type = Object.hasOwn(TYPES, ext ?? '') ? TYPES[ext] : null;
     if (!type || typeof item.data !== 'string') throw roomError('ATTACHMENT_TYPE', `${raw || 'A file'}: attach PNG, JPEG, GIF, WebP, PDF, Markdown or text files.`);
     const bytes = Buffer.from(item.data, 'base64');
     total += bytes.length;
@@ -51,16 +40,19 @@ export function taskReferences(task) {
   return { diff: refs.includes('diff'), files: [...new Set(refs.filter(r => r !== 'diff'))] };
 }
 
-// A PDF's text beside it (name.pdf.txt), so agents that cannot open PDFs can read the spec. Tries pdftotext, then
-// Python's pypdf from an empty folder (so nothing next to it can shadow a module); null when neither works.
+// What can write a PDF's text to `out`, as [command, arguments] in the order to try. Run them in an empty folder, so that
+// nothing beside the PDF can shadow a Python module.
+export const pdfTools = (file, out, settings) => [
+  ['pdftotext', ['-layout', '-enc', 'UTF-8', file, out]],
+  [settings?.python ?? 'python', ['-c', 'import sys, pypdf\nr = pypdf.PdfReader(sys.argv[1])\nopen(sys.argv[2], "w", encoding="utf-8").write("\\n\\n".join((p.extract_text() or "") for p in r.pages))', file, out]],
+];
+
+// A PDF's text beside it (name.pdf.txt), so agents that cannot open PDFs can read the spec; null when no tool works.
 function pdfText(file, settings) {
   const out = `${file}.txt`;
-  const run = (command, args, cwd) => spawnSync(command, args, { cwd, timeout: 30_000, windowsHide: true, encoding: 'utf8' });
-  if (run('pdftotext', ['-layout', '-enc', 'UTF-8', file, out]).status === 0 && existsSync(out)) return out;
   const empty = mkdtempSync(join(tmpdir(), 'ascend-pdf-'));
   try {
-    const script = 'import sys, pypdf\nr = pypdf.PdfReader(sys.argv[1])\nopen(sys.argv[2], "w", encoding="utf-8").write("\\n\\n".join((p.extract_text() or "") for p in r.pages))';
-    return run(settings?.python ?? 'python', ['-c', script, file, out], empty).status === 0 && existsSync(out) ? out : null;
+    return pdfTools(file, out, settings).some(([command, args]) => spawnSync(command, args, { cwd: empty, timeout: 30_000, windowsHide: true, encoding: 'utf8' }).status === 0 && existsSync(out)) ? out : null;
   } finally {
     rmSync(empty, { recursive: true, force: true });
   }
