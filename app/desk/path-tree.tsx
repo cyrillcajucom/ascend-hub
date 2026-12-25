@@ -99,7 +99,7 @@ function DeletePath({ path, remove, onClose }: { path: DeskPath; remove: (name: 
     <dialog ref={dialog} className="desk-dialog" aria-labelledby="desk-delete" onClose={onClose}>
       <form onSubmit={e => { e.preventDefault(); void confirm(); }}>
         <h2 id="desk-delete">Delete {path.name} for good?</h2>
-        <p>This removes the path, its notes and its chat from the Desk. It cannot be undone here. Older versions stay in the brain folder&apos;s local history on this PC.</p>
+        <p>This removes the path, its notes and its chat from the Desk. It cannot be undone here. Older versions stay in the brain folder&apos;s local history on this PC, but not the photos and files you attached: those are gone.</p>
         <label>Type <b>{path.name}</b> to delete it.<Input value={typed} onChange={e => setTyped(e.target.value)} autoComplete="off" autoFocus /></label>
         {error && <p role="alert" className="agent-room-error">{error}</p>}
         <div className="desk-row">

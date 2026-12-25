@@ -11,6 +11,7 @@ import { answered, type ItemChange } from "./path-lists";
 import { PathMap } from "./path-map";
 import { PathTree, type CreatePath } from "./path-tree";
 import { TodayLists } from "./today";
+import type { Upload } from "./uploads";
 
 const API = "/api/room/desk";
 type Answer = { message?: unknown; error?: string; path?: PathInfo; notes?: Notes };
@@ -99,11 +100,14 @@ function useDesk() {
   return { desk, open: open?.path.id === id ? open : null, offline, current, id, send, create, change, saveNotes };
 }
 
+const NO_UPLOADS: Upload[] = [];
+
 export default function DeskPage() {
   const { desk, open, offline, current, id, send, create, change, saveNotes } = useDesk();
   const theme = useSyncExternalStore(themePref.subscribe, themePref.get, () => "wood" as const);
   // Kept here, so another path, the map or a restart of the room never costs unsent text.
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [uploads, setUploads] = useState<Record<string, Upload[]>>({});
   const [notesDrafts, setNotesDrafts] = useState<Record<string, NotesDraft | undefined>>({});
   const [mapOn, setMapOn] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false); // narrow windows only: About is a panel there
@@ -144,6 +148,7 @@ export default function DeskPage() {
           : showMap ? <PathMap paths={desk.paths} currentId={id} onOpen={openPath} />
           : <PathChat key={open.path.id} open={open} paths={desk.paths} due={executive ? desk.today.due : desk.today.due.filter(r => r.path === open.path.id)}
               done={r => changeItem(r.path, answered(r))} draft={drafts[open.path.id] ?? ""} onDraft={text => setDrafts(d => ({ ...d, [open.path.id]: text }))}
+              uploads={uploads[open.path.id] ?? NO_UPLOADS} onUploads={next => setUploads(u => ({ ...u, [open.path.id]: next }))}
               send={(verb, body) => send(`/paths/${open.path.id}/${verb}`, body)} onOpen={openPath} />}
       </section>
       {ready && (

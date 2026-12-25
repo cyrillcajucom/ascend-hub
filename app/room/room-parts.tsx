@@ -553,7 +553,7 @@ async function addAttachments(current: Attachment[], files: File[], pasted: bool
   return { next, problem: null };
 }
 
-const sizeLabel = (n: number) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
+export const sizeLabel = (n: number) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
 
 // The prompt box under the chat, laid out like Claude's: attachments and the text in a rounded box, attach at its
 // bottom left and send at its bottom right, and the kind of work and Schedule on a line under it. The side panel's

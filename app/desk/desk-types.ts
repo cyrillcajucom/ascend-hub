@@ -9,10 +9,12 @@ export type DeskAction = {
   n: number; type: string; text: string; state: "done" | "undone" | "waiting" | "accepted" | "refused"; why?: string; made?: string;
   path?: string; at?: string; repeat?: Repeat; tracker?: TrackerKind; values?: Record<string, unknown>; estimate?: boolean; agent?: AgentId; mode?: "debate" | "build";
 };
+export type AttachedFile = { path: string; kind: "image" | "pdf" | "text"; size: number };
 export type DeskMessage = {
   id: string; at: string; from: "you" | "hub" | AgentId; text: string; failed?: boolean; level?: Level; auto?: boolean; model?: string;
   via?: "executive"; brief?: BriefKind; sources?: string[]; tried?: { agent: AgentId; model: string; why: string }[]; actions?: DeskAction[]; ms?: number;
   saved?: { at: string; question: string; path: string }; // an earlier answer, used again
+  files?: AttachedFile[];
 };
 // agent is null while the turn waits for a free slot.
 export type Thinking = { since: string; agent: AgentId | null };

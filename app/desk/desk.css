@@ -72,8 +72,16 @@
 /* Due reminders, above the message box. */
 .desk-due { flex: none; max-height: 30vh; overflow-y: auto; list-style: none; margin: 0 22px 10px; padding: 4px 10px; background: var(--highlight); color: var(--ink); border: 2px solid #000; border-radius: 5px; }
 .desk-due li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 5px 0; } .desk-due span { min-width: 0; overflow-wrap: anywhere; }
-.desk-composer { flex: none; display: flex; align-items: flex-end; gap: 8px; margin: 0 22px 18px; padding: 8px; background: var(--paper); color: var(--ink); border: 2px solid #000; border-radius: 8px; box-shadow: 3px 3px 0 0 #000; }
-.desk-composer:focus-within { border-color: var(--accent); }
+.desk-composer { flex: none; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin: 0 22px 18px; padding: 8px; background: var(--paper); color: var(--ink); border: 2px solid #000; border-radius: 8px; box-shadow: 3px 3px 0 0 #000; }
+.desk-composer:focus-within, .desk-composer.is-over { border-color: var(--accent); }
+.desk-uploads, .desk-composer-note { flex: 1 1 100%; } .desk-uploads { max-height: 24vh; overflow-y: auto; }
+.desk-uploads li { min-width: 0; max-width: 100%; } .desk-uploads span { min-width: 0; overflow-wrap: anywhere; } .desk-uploads img { height: 36px; max-width: 72px; object-fit: cover; border-radius: 3px; }
+.desk-composer-note { margin: 0; padding: 0 4px; font-size: 12.5px; color: var(--on-paper-muted); overflow-wrap: anywhere; }
+/* What the owner attached, in the message. The height is fixed, so a picture that loads late never moves the chat. */
+.desk-files { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; font-size: 12.5px; }
+.desk-files img { display: block; height: 120px; max-width: 100%; object-fit: cover; background: var(--paper); border: 2px solid #000; border-radius: 5px; }
+.desk-files a { color: inherit; font-weight: 700; overflow-wrap: anywhere; } .desk-files summary { cursor: pointer; font-weight: 700; }
+.desk-files ul { max-height: 200px; overflow-y: auto; margin: 4px 0 0; padding: 0 0 0 16px; list-style: none; } .desk-files small { font-weight: 400; }
 .desk-app .desk-composer textarea { flex: 1; min-width: 0; min-height: 36px; max-height: 220px; padding: 7px 8px; font: inherit; color: inherit; background: none; border: 0; resize: none; field-sizing: content; }
 .desk-app .desk-composer textarea:focus-visible { outline: none; }
 .desk-app .desk-composer textarea::placeholder { color: var(--on-paper-muted); opacity: 1; }
