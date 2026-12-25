@@ -185,8 +185,6 @@ function Composer({ name, placeholder, busy, draft, onDraft, uploads, onUploads,
       {(over || reading > 0 || said) && <p role="status" className="desk-composer-note">{over ? "Drop to attach." : reading > 0 ? "Reading the files…" : said}</p>}
       <input ref={filePicker} type="file" multiple hidden onChange={e => pick(e.currentTarget)} />
       <input ref={folderPicker} type="file" multiple hidden {...{ webkitdirectory: "" }} onChange={e => pick(e.currentTarget)} />
-      <Button type="button" size="icon-sm" variant="neutral" aria-label="Attach photos or files" title="Attach photos, PDFs or text files. You can also paste a picture or drop files here." disabled={sending} onClick={() => filePicker.current?.click()}><Paperclip aria-hidden="true" /></Button>
-      <Button type="button" size="icon-sm" variant="neutral" aria-label="Attach a folder" title="Attach a folder: up to 200 files and 12 MB. Passwords, keys and tools' own files are left out." disabled={sending} onClick={() => folderPicker.current?.click()}><FolderPlus aria-hidden="true" /></Button>
       <textarea value={draft} onChange={e => onDraft(e.target.value)} readOnly={sending} maxLength={MAX_MESSAGE} rows={1} aria-label={`Message ${name}`} placeholder={placeholder}
         onPaste={e => {
           const files = [...e.clipboardData.files];
@@ -201,6 +199,8 @@ function Composer({ name, placeholder, busy, draft, onDraft, uploads, onUploads,
           e.preventDefault();
           void submit();
         }} />
+      <Button type="button" size="icon-sm" variant="neutral" aria-label="Attach photos or files" title="Attach photos, PDFs or text files. You can also paste a picture or drop files here." disabled={sending} onClick={() => filePicker.current?.click()}><Paperclip aria-hidden="true" /></Button>
+      <Button type="button" size="icon-sm" variant="neutral" aria-label="Attach a folder" title="Attach a folder: up to 200 files and 12 MB. Passwords, keys and tools' own files are left out." disabled={sending} onClick={() => folderPicker.current?.click()}><FolderPlus aria-hidden="true" /></Button>
       <NativeSelect size="sm" aria-label="How strong a model to use" value={level} onChange={e => setLevel(e.target.value)} title="Auto picks a cheap model for a simple question and a stronger one when it needs it">
         <NativeSelectOption value="auto">Auto</NativeSelectOption>
         <NativeSelectOption value="quick">Quick</NativeSelectOption>
@@ -240,7 +240,7 @@ export function PathChat({ open, paths, due, draft, onDraft, uploads, onUploads,
         onScroll={e => { const el = e.currentTarget; atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120; }}>
         {messages.length === 0 && (
           <p className="desk-hint">{executive ? `${paths.length ? "" : "Add your first path on the left. "}Claude reads every path that allows it and helps you decide what comes first. Type “remind me tomorrow at 9 to …” or “task … in” and a path’s name, and Hub does it without an AI.`
-            : "This path only knows what you tell it here and what is in its notes."}</p>
+            : "This path only knows what you tell it or attach here, and what is in its notes."}</p>
         )}
         {messages.map(m => <Bubble key={m.id} message={m} pathId={path.id} executive={executive} paths={paths} act={(n, what) => void run("act", { message: m.id, n, do: what })}
           again={m.id === lastId && !busy && !path.archived ? () => void run("retry", { fresh: true }) : null} onOpen={onOpen} />)}

@@ -273,23 +273,35 @@ Open **Desk** on the home page or in the Agent Room. It starts with the Executiv
 
 1. **New path**: give it a name and choose *as a main path* or *under* another one.
 2. **Chat**: each path knows only its own chat and notes. When you tell it something worth keeping, it saves a note and shows it under the answer, where you can undo it. Everything else it suggests, such as a new path, waits for your click.
-3. **Can look at** (right column): tick the paths it may read. A main path always reads its own sub paths. Looking is read-only, and it goes one step: what the other path looks at does not come along.
-4. **Mix**: tick two or more paths and get one chat that reads them all.
-5. **AIs allowed to read this**: untick an AI to keep a path away from it. When a path reads another one, only the AIs that both allow can answer. A new sub path starts with the AIs its main path allows. An answer or a note that an AI wrote while it could see another path stays hidden from the AIs which that path refuses, wherever it is read later, also after that path is deleted. A note line you rewrite yourself counts as yours.
-6. **Project folder**: a folder the AIs may read when they answer in that path.
-7. **Show map**: every path, what belongs where, and what looks at what.
+3. **Attach** photos, files or a folder with the two buttons beside the message box, by pasting a picture, or by dropping them anywhere on the page. See [Photos, files and folders](#photos-files-and-folders).
+4. **Can look at** (right column): tick the paths it may read. A main path always reads its own sub paths. Looking is read-only, and it goes one step: what the other path looks at does not come along.
+5. **Mix**: tick two or more paths and get one chat that reads them all.
+6. **AIs allowed to read this**: untick an AI to keep a path away from it. When a path reads another one, only the AIs that both allow can answer. A new sub path starts with the AIs its main path allows. An answer or a note that an AI wrote while it could see another path stays hidden from the AIs which that path refuses, wherever it is read later, also after that path is deleted. A note line you rewrite yourself counts as yours.
+7. **Project folder**: a folder the AIs may read when they answer in that path.
+8. **Show map**: every path, what belongs where, and what looks at what.
 
 A path with a project folder also links to that project's page (see [Project pages](#project-pages)).
 
-**Which AI answers.** Leave the choice on *Auto*: a short, simple question goes to a small model, and a long one, or one that needs other paths or a project folder, to a stronger one. *Quick*, *Normal* and *Hard* choose the strength for one message. If an AI is at its limit, signed out or does not answer, the next allowed one takes over, and the line under the answer says so. Simple questions go to Codex first, then Claude, then Gemini: Gemini starts every MCP server of your Antigravity setup for each answer, so it can take half a minute or more. The `models` setting changes who is asked first. Claude answers without your own plugins, and it can only open files in a path that has a project folder.
+**Which AI answers.** Leave the choice on *Auto*: a short, simple question goes to a small model, and a long one, or one that needs other paths or a project folder, to a stronger one. *Quick*, *Normal* and *Hard* choose the strength for one message. If an AI is at its limit, signed out or does not answer, the next allowed one takes over, and the line under the answer says so. Simple questions go to Codex first, then Claude, then Gemini: Gemini starts every MCP server of your Antigravity setup for each answer, so it can take half a minute or more. The `models` setting changes who is asked first. Claude answers without your own plugins, and it can only open files in a path that has a project folder, or files you attached.
 
-**Saved answers.** When you ask a general question again on *Auto*, such as "What does a rebase do?", Hub shows the answer you already got, with its date, and asks no AI. It also finds the question in other words, as long as the main words are the same and it is in English. **Ask again** gets a new answer. Hub never reuses an answer that used your notes, lists or earlier messages, one from a path with a project folder or an archived path, one that depends on the day (prices, news, "latest"), or one older than 30 days. A question with signs in it, such as `===` or `ls -a`, always goes to an AI. Choose *Quick*, *Normal* or *Hard* to always ask an AI.
+**Saved answers.** When you ask a general question again on *Auto*, such as "What does a rebase do?", Hub shows the answer you already got, with its date, and asks no AI. It also finds the question in other words, as long as the main words are the same and it is in English. **Ask again** gets a new answer. Hub never reuses an answer that used your notes, lists or earlier messages, one from a path with a project folder, one from an archived path, one from a chat with attached files, one that depends on the day (prices, news, "latest"), or one older than 30 days. A question with signs in it, such as `===` or `ls -a`, always goes to an AI. Choose *Quick*, *Normal* or *Hard* to always ask an AI.
 
 **Where it is kept.** Plain files in the brain folder (`D:\ascend-brain` by default), one folder per path: `path.json`, `notes.md`, `chat.jsonl`, `tasks.json` and the tracker's entries, plus `reminders.json` and an `executive` folder. Hub makes them when you first save something, and saves each change to a local git history there. It never uploads that folder. Archived paths can be restored. A deleted path is gone from the Desk, but older versions stay in that local history. If Hub cannot save its last version there first, it deletes nothing and says why.
 
+### Photos, files and folders
+
+The AIs can read pictures (PNG, JPEG, GIF, WebP), PDFs, and text files of any kind, such as notes, code and CSV. Save a Word or Excel file as PDF first. One message holds up to 200 files and 12 MB, with at most 8 MB a file.
+
+- **A folder** goes in with everything below it, except passwords and keys (`.env`, `*.pem`, `id_rsa` and the like), tools' own folders (`node_modules`, `.git`, `dist` and the like) and files the AIs cannot read. Hub says how many it left out. For a whole project, use **Project folder** instead: nothing is copied, and the AIs always see its newest state.
+- **Later questions** in the same chat can still use what you attached before, up to 300 files and 24 MB, newest first.
+- **Who sees them**: the same AIs that may read the message. They go to the company of the AI that answers. The Executive cannot pass a file on to a path or to another AI, only words about it.
+- **Where they are kept**: in the `files` folder of the path in the brain folder. They stay out of its git history, so deleting the path deletes them for good. For each answer, the AI gets a copy in a temporary folder under the builds folder, which Hub removes afterwards.
+
+A message with a file always goes to an AI, so "task ..." with a photo is not a short entry.
+
 ### The Executive
 
-The first row on the Desk. Only Claude answers there, so it needs Claude's command-line tool, installed and signed in. Without it, the Today column, reminders, briefs and the short entries below still work.
+The first row on the Desk. Only Claude answers there, so it needs Claude's command-line tool, installed and signed in (`claude auth login`). Hub finds it where npm or Claude's own installer puts it. Without it, the Today column, reminders, briefs and the short entries below still work.
 
 - **It reads** the names, notes, open tasks and reminders of every path that allows Claude. Of a path that refuses Claude it knows only the name and when a reminder is due.
 - **It can do** small things at once, each with **Undo**: add or finish a task, set a reminder, log an entry, hand a message to a path, or ask Codex or Gemini and show you the answer. A handed message or a question that could carry something from a path its reader may not see waits for your click.

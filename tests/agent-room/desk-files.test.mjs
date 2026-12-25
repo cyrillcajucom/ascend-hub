@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { cleanUpload } from '../../scripts/agent-room/desk-files.mjs';
 import { DESK_LIMITS, kindOf, skipped } from '../../scripts/agent-room/file-kinds.mjs';
 import { desk } from './desk-helpers.mjs';
+import { tinyPdf } from './helpers.mjs';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 const b64 = value => Buffer.from(value).toString('base64');
@@ -168,4 +170,17 @@ test('old and lost files are named but not opened, and a long list is cut', asyn
   assert.equal(await send('two', many), '300');
   assert.equal(await send('three', [note('last.md')]), '151', 'the oldest ones no longer fit');
   assert.match(calls[2].prompt, /Owner: one\n\(attached then, and no longer open to you: notes\/0\.md, notes\/1\.md, notes\/2\.md and 147 more\)/);
+});
+
+test('a PDF comes with its text, which is taken out once; a PDF without any says so', async t => {
+  const hasTool = spawnSync('pdftotext', ['-v'], { windowsHide: true }).status === 0
+    || spawnSync('python', ['-c', 'import pypdf'], { windowsHide: true, cwd: tmpdir() }).status === 0;
+  if (!hasTool) return t.skip('neither pdftotext nor pypdf is installed');
+  const { chat, brain, tasks, calls } = desk(({ cwd }) => ({ text: JSON.stringify(inside(cwd)['1/spec.pdf.txt']?.trim()) }));
+  const send = async (text, files) => { chat.ask(tasks.id, { text, files }); await chat.settled(tasks.id); return brain.chat(tasks.id).at(-1).text; };
+  const message = [{ path: 'spec.pdf', data: tinyPdf().toString('base64') }, { path: 'scan.pdf', data: b64('%PDF-1.4 nothing a tool can read') }];
+  assert.equal(await send('Read it', message), '"Hello spec"');
+  assert.match(calls[0].prompt, /- 1\/spec\.pdf \(PDF; its text is in 1\/spec\.pdf\.txt\)\n- 1\/scan\.pdf \(PDF; no text could be taken out of it\)/);
+  assert.equal(await send('And again'), '"Hello spec"');
+  assert.deepEqual(brain.chat(tasks.id)[0].files.map(f => f.path), ['spec.pdf', 'scan.pdf']);
 });
