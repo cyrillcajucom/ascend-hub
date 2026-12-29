@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { Briefs } from '../../scripts/agent-room/briefs.mjs';
+import { briefPrompt } from '../../scripts/agent-room/brain-prompt.mjs';
 import { EXECUTIVE } from '../../scripts/agent-room/brain.mjs';
 import { desk, makeDiary } from './desk-helpers.mjs';
 
@@ -131,6 +132,38 @@ test('when Claude fails the list stands alone, and with no facts no AI is asked'
   chat.brief('morning', briefs.facts('morning', at('08:00')));
   await chat.settled(EXECUTIVE);
   assert.deepEqual([calls.length, brain.chat(EXECUTIVE).length], [1, 3]);
+});
+
+test('at most three goals of 1 to 200 characters, and they survive new brief times and a sent brief', () => {
+  const { briefs } = setUp();
+  assert.deepEqual([briefs.goals(), briefs.today(at('08:00')).today.goals], [[], []]);
+  assert.deepEqual(briefs.setGoals([' Finish the\nlogin page ', 'Answer Alex']), ['Finish the login page', 'Answer Alex']);
+  for (const wrong of [['a', 'b', 'c', 'd'], ['x'.repeat(201)], [' '], [3], 'a', null]) assert.throws(() => briefs.setGoals(wrong), { code: 'GOALS_INVALID' });
+  briefs.setTimes({ morning: '08:00' });
+  briefs.sent('morning', at('08:00'));
+  assert.deepEqual([briefs.goals(), briefs.times().morning, briefs.due(at('08:01'))], [['Finish the login page', 'Answer Alex'], '08:00', null]);
+  briefs.setGoals(['Only one']);
+  assert.deepEqual([briefs.times().morning, briefs.due(at('08:01')), briefs.today(at('08:00')).today.goals], ['08:00', null, ['Only one']]);
+  assert.deepEqual(briefs.setGoals([]), []);
+});
+
+test('the evening summary begins with the goals, and Claude says what was done for each', async () => {
+  const { briefs, brain, chat, calls, lists, tasks } = setUp(() => ({ text: 'The login page: nothing on the list.' }));
+  briefs.setGoals(['Finish the login page']);
+  assert.deepEqual(briefs.facts('morning', at('08:00')), []);
+  assert.deepEqual(briefs.facts('evening', at('21:00')), [{ text: 'Goal: Finish the login page', sources: [] }]);
+  chat.brief('evening', briefs.facts('evening', at('21:00')));
+  await chat.settled(EXECUTIVE);
+  assert.equal(brain.chat(EXECUTIVE)[0].text, 'Today:\n- Goal: Finish the login page\nNothing was finished or logged today.');
+  assert.match(calls[0].prompt, /for each goal/i);
+  lists.add(tasks.id, { text: 'draw the logo' }, at('06:00'));
+  lists.set(tasks.id, 1, true, at('10:00'));
+  const facts = briefs.facts('evening', at('21:00'));
+  assert.deepEqual(facts.map(f => f.text), ['Goal: Finish the login page', 'Task done: draw the logo (Work / Tasks)']);
+  chat.brief('evening', facts);
+  await chat.settled(EXECUTIVE);
+  assert.doesNotMatch(brain.chat(EXECUTIVE).at(-2).text, /Nothing was finished/);
+  assert.doesNotMatch(briefPrompt({ kind: 'evening', facts: ['Task done: draw the logo'] }), /goal/i);
 });
 
 test('Today has the due, the next seven days, Vision\'s and the open tasks', () => {

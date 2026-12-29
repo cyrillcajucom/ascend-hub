@@ -3,7 +3,7 @@ import { mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildInvocation, runTurn as realRunTurn } from './agents.mjs';
-import { briefPrompt, consultPrompt, deskPrompt, DESK_NAMES, MAX_MESSAGE, parseReply, teamPrompt } from './brain-prompt.mjs';
+import { briefPrompt, consultPrompt, deskPrompt, DESK_NAMES, GOAL, MAX_MESSAGE, parseReply, teamPrompt } from './brain-prompt.mjs';
 import { EXECUTIVE, fullName } from './brain.mjs';
 import { isGeneral, savedAnswer } from './cache.mjs';
 import { cleanUpload, DeskFiles } from './desk-files.mjs';
@@ -152,7 +152,8 @@ export class DeskChat {
   brief(kind, facts) {
     if (this.turns.has(EXECUTIVE)) return false;
     const [title, nothing] = BRIEFS[kind];
-    this.brain.append(EXECUTIVE, { from: 'hub', brief: kind, text: facts.length ? `${title}\n${facts.map(f => `- ${f.text}`).join('\n')}` : nothing });
+    const lines = [...(facts.length ? [title] : []), ...facts.map(f => `- ${f.text}`), ...(facts.every(f => f.text.startsWith(GOAL)) ? [nothing] : [])];
+    this.brain.append(EXECUTIVE, { from: 'hub', brief: kind, text: lines.join('\n') });
     this.brain.save(`desk: ${EXECUTIVE}`);
     if (this.openToClaude(facts).length) this.start(EXECUTIVE, turn => this.comment(kind, facts, turn));
     return true;
@@ -240,9 +241,9 @@ export class DeskChat {
           return attempt(false);
         }
         if (result.reply) {
-          const { text, actions, general } = result.reply;
+          const { text, actions, general, feeling } = result.reply;
           const done = actions.map(a => this.actions.perform(id, a, { said: view.said, asked: question.text, keep: true, drew: view.drew, now: this.now() }));
-          return { from: agent, text, level, auto, model: choice.model, ...(view.drew.length ? { sources: view.drew } : {}), ...(done.length ? { actions: done } : {}),
+          return { from: agent, text, level, auto, model: choice.model, ...(view.drew.length ? { sources: view.drew } : {}), ...(done.length ? { actions: done } : {}), ...(feeling ? { feeling } : {}),
             ...(save ? { asked: question.id, general: general && !actions.length } : {}) };
         }
         tried.push({ agent, model: choice.model, why: result.why });

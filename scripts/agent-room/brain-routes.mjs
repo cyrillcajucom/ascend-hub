@@ -33,6 +33,11 @@ export function deskRoute({ brain, desk, settings, tasks, reminders, trackers, b
     brain.save('desk: brief times');
     return { status: 200, body: { briefs: times } };
   }
+  if (route === 'POST /desk/goals') {
+    const goals = briefs.setGoals(body?.goals);
+    brain.save('desk: goals');
+    return { status: 200, body: { goals } };
+  }
   if (route === 'POST /desk/paths') {
     const path = brain.create(body);
     brain.save(`desk: new path ${path.id}`);

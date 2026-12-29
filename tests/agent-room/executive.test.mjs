@@ -102,6 +102,11 @@ test('done looks through every list, and a tracker entry finds its tracker', asy
   assert.equal(calls.length, 0);
 });
 
+test('its message keeps how it feels', async () => {
+  const d = desk(({ prompt }) => ({ text: `Good.\n\`\`\`json\n${JSON.stringify(prompt.includes('second') ? { actions: [] } : { feeling: 'delighted' })}\n\`\`\`` }));
+  assert.deepEqual([(await d.ask(d.executive, 'my first news')).feeling, 'feeling' in await d.ask(d.executive, 'my second news')], ['delighted', false]);
+});
+
 test('only Claude answers, and when it cannot, nobody else does', async () => {
   const { calls, ask, executive } = desk(({ emit }) => { emit(CLAUDE_LIMIT); return { ok: false }; }, { room: { now: () => new Date(2026, 11, 24, 10).getTime() } });
   const answer = await ask(executive, 'what is on today?');

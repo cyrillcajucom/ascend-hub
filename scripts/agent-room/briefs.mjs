@@ -1,4 +1,5 @@
 import { dayAndTime, time } from './brain-actions.mjs';
+import { GOAL } from './brain-prompt.mjs';
 import { EXECUTIVE, fullName } from './brain.mjs';
 import { roomError } from './paths.mjs';
 import { visionReminders } from './reminders.mjs';
@@ -11,6 +12,8 @@ const WEEK_MS = 7 * 24 * 60 * 60_000;
 const MAX_NEXT = 10;
 const MAX_TASKS = 50;
 const MAX_BRIEF_TASKS = 20;
+const MAX_GOALS = 3;
+const MAX_GOAL = 200;
 
 const lastMidnight = now => new Date(now).setHours(0, 0, 0, 0);
 const byTime = (a, b) => a.at.localeCompare(b.at);
@@ -25,17 +28,34 @@ export class Briefs {
 
   get file() { return this.brain.file(EXECUTIVE, 'briefs.json'); }
 
-  // Only two times and what was sent today, so a damaged file means "off" and new times replace it.
+  // Two times, what was sent today and the owner's goals. A damaged file means "off", and new times replace it.
   read() {
     let saved = null;
     try { saved = readJson(this.file, {}); } catch { /* damaged */ }
     const damaged = !saved || typeof saved !== 'object' || Array.isArray(saved);
-    const { morning, evening, sent } = damaged ? {} : saved;
+    const { morning, evening, sent, goals } = damaged ? {} : saved;
     const valid = value => (TIME.test(value) ? value : null);
-    return { times: { morning: valid(morning), evening: valid(evening) }, sent: { ...sent }, damaged };
+    return { times: { morning: valid(morning), evening: valid(evening) }, sent: { ...sent },
+      goals: (Array.isArray(goals) ? goals : []).filter(g => typeof g === 'string' && g).slice(0, MAX_GOALS), damaged };
+  }
+
+  // Everything in the file at once, so that no change drops the rest.
+  write(change) {
+    const { times, sent, goals } = this.read();
+    writeJsonAtomic(this.file, { ...times, sent, goals, ...change });
   }
 
   times() { return this.read().times; }
+
+  goals() { return this.read().goals; }
+
+  // What the owner wants to reach. They stand on top of Today and stay until the owner changes them.
+  setGoals(list) {
+    const goals = (Array.isArray(list) ? list : [null]).map(g => (typeof g === 'string' ? g.replace(/\s+/g, ' ').trim() : ''));
+    if (goals.length > MAX_GOALS || goals.some(g => !g || g.length > MAX_GOAL)) throw roomError('GOALS_INVALID', `You can have up to three goals, each 1 to ${MAX_GOAL} characters.`);
+    this.write({ goals });
+    return goals;
+  }
 
   setTimes({ morning, evening } = {}) {
     const clean = value => {
@@ -44,7 +64,7 @@ export class Briefs {
       return value;
     };
     const times = { morning: clean(morning), evening: clean(evening) };
-    writeJsonAtomic(this.file, { ...times, sent: this.read().sent });
+    this.write(times);
     return times;
   }
 
@@ -55,8 +75,7 @@ export class Briefs {
   }
 
   sent(kind, now) {
-    const { times, sent } = this.read();
-    writeJsonAtomic(this.file, { ...times, sent: { ...sent, [kind]: dayOf(now) } });
+    this.write({ sent: { ...this.read().sent, [kind]: dayOf(now) } });
   }
 
   // The reminders and tasks of every active path. A file that cannot be read is named in `problems` and skipped.
@@ -80,13 +99,14 @@ export class Briefs {
 
   today(now) {
     const { reminders, tasks, problems } = this.collect();
-    const { times, damaged } = this.read();
+    const { times, goals, damaged } = this.read();
     if (damaged) problems.push('executive/briefs.json in the brain folder is damaged, so briefs are off. Set their times again.');
     const soon = r => Date.parse(r.at) <= now + WEEK_MS;
     const open = reminders.filter(r => !r.doneAt);
     const openTasks = tasks.filter(t => !t.doneAt);
     const coming = open.filter(r => !r.dueSince && soon(r));
     return { problems, today: {
+      goals,
       due: open.filter(r => r.dueSince),
       next: coming.slice(0, MAX_NEXT),
       moreNext: coming.slice(MAX_NEXT).filter(r => r.path !== EXECUTIVE).length, // its own are on its page
@@ -122,6 +142,7 @@ export class Briefs {
     const logged = paths.filter(p => p.tracker && (p.tracker !== 'calories' || p === diary))
       .flatMap(p => read(() => this.trackers.today(p.id, p.tracker, now)).map(e => ({ ...e, path: p.id, pathName: p.full }))).sort(byTime);
     return [
+      ...this.goals().map(text => ({ text: `${GOAL}${text}`, sources: [] })),
       ...tasks.filter(t => isToday(t.doneAt)).map(t => fact(`${t.kind === 'bug' ? 'Bug' : 'Task'} done: ${t.text}${place(t)}`, t)),
       ...reminders.filter(r => isToday(r.lastDone)).sort((a, b) => a.lastDone.localeCompare(b.lastDone)).map(r => fact(`Reminder done: ${r.text}${place(r)}`, r)),
       ...logged.map(e => fact(`Logged: ${e.text}${place(e)}`, e)),

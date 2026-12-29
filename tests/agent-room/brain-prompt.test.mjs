@@ -143,8 +143,26 @@ test('an action aimed at another path is refused, not redirected', () => {
 
 test('json that is part of the answer stays in the answer', () => {
   for (const answer of ['Use this:\n```json\n{"name":"hub"}\n```', 'Broken:\n```json\n{"actions": [\n```', 'No block at all', 'A list:\n```json\n[1, 2]\n```']) {
-    assert.deepEqual(parseReply(answer, TASKS), { text: answer, actions: [], stronger: false, general: false });
+    assert.deepEqual(parseReply(answer, TASKS), { text: answer, actions: [], stronger: false, general: false, feeling: null });
   }
+});
+
+test('the Executive may say how it feels: one of six, or nothing', () => {
+  const executive = { id: 'executive', name: 'Executive', targets: [] };
+  const block = (...values) => ['Good.', ...values.map(v => `\`\`\`json\n${JSON.stringify(v)}\n\`\`\``)].join('\n');
+  const feeling = (value, path = executive) => { const r = parseReply(block(value), path); return [r.text, r.actions.length, r.feeling]; };
+  assert.deepEqual(feeling({ actions: [], feeling: 'delighted' }), ['Good.', 0, 'delighted']);
+  assert.deepEqual(feeling({ actions: [{ type: 'note', text: 'x' }], feeling: 'angry' }), ['Good.', 1, null]);
+  assert.deepEqual(feeling({ feeling: 'calm' }), ['Good.', 0, 'calm'], 'a block with only a feeling is not shown');
+  assert.deepEqual(feeling({ feeling: 'angry' }), ['Good.', 0, null]);
+  const both = parseReply(block({ actions: [{ type: 'note', text: 'x' }], feeling: 'curious' }, { general: true }), executive);
+  assert.deepEqual([both.text, both.actions.length, both.feeling, both.general], ['Good.', 1, 'curious', true]);
+  const one = parseReply(block({ general: true, feeling: 'focused' }), executive);
+  assert.deepEqual([one.text, one.feeling, one.general], ['Good.', 'focused', true]);
+  assert.match(feeling({ feeling: 'calm' }, TASKS)[0], /"feeling"/, 'in a path it is part of the answer');
+  const desk = { paths: [], closed: [], vision: [], trackers: [], room: 'It is idle.', limits: '' };
+  assert.match(deskPrompt({ ...base, path: executive, parentName: null, agent: 'claude', desk }), /"feeling"[^\n]*deflated/);
+  assert.doesNotMatch(deskPrompt(base), /"feeling"/);
 });
 
 test('an example before the actions stays; only the actions block is taken out', () => {

@@ -43,7 +43,7 @@ async function until(want) {
 test('a new machine has an empty Desk, and looking at it creates nothing', async t => {
   const { call, settings } = await boot(t);
   const none = { waiting: 0, thinking: null, due: 0 };
-  const today = { due: [], next: [], vision: [], tasks: [], moreNext: 0, moreTasks: 0, briefs: { morning: null, evening: null }, room: { session: null, queued: 0 }, quota: { claude: null, codex: null, agy: null } };
+  const today = { goals: [], due: [], next: [], vision: [], tasks: [], moreNext: 0, moreTasks: 0, briefs: { morning: null, evening: null }, room: { session: null, queued: 0 }, quota: { claude: null, codex: null, agy: null } };
   assert.deepEqual(await call('GET', '/desk'), { status: 200, body: { paths: [], folders: [], executive: none, today, problems: [] } });
   const { body } = await call('GET', '/desk/paths/executive');
   assert.deepEqual([body.path.name, body.messages, body.tasks, body.reminders, body.tracker, body.problems], ['Executive', [], [], [], null, []]);
@@ -292,6 +292,15 @@ test('a brief comes by itself at its time, once', async t => {
   await until(async () => (await messages()).length);
   await new Promise(r => setTimeout(r, 80));
   assert.deepEqual((await messages()).map(m => m.text), ['Nothing is planned for today.']);
+});
+
+test('goals are set and read over the Desk, and a fourth one is refused', async t => {
+  const { call } = await boot(t);
+  assert.deepEqual((await call('POST', '/desk/goals', { goals: ['Finish the login page'] })).body, { goals: ['Finish the login page'] });
+  assert.deepEqual((await call('GET', '/desk')).body.today.goals, ['Finish the login page']);
+  const fourth = await call('POST', '/desk/goals', { goals: ['a', 'b', 'c', 'd'] });
+  assert.deepEqual([fourth.status, fourth.body.error], [400, 'GOALS_INVALID']);
+  assert.match(fourth.body.message, /three goals/);
 });
 
 test('an open reminder or a brief time keeps the room up; without them it closes itself', async t => {
