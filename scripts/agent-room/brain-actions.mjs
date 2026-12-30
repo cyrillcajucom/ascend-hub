@@ -257,7 +257,7 @@ export class DeskActions {
       this.room.start(body);
     }
     if (type === 'handoff' && !this.brain.settings.house) this.handOver(action.path, text, []);
-    if (['ask', 'handoff', 'start'].includes(type)) return { state: 'accepted' };
+    if (['ask', 'handoff', 'start', 'assistant'].includes(type)) return { state: 'accepted' }; // the house sets an assistant up itself
     const { n: _n, ...done } = this.perform(pathId, { ...action, state: 'done' }, { said: `${text} ${JSON.stringify(action.values ?? '')}`, now });
     return done;
   }

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, w
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { parseReply } from '../../scripts/agent-room/brain-prompt.mjs';
 import { startRoomServer } from '../../scripts/agent-room/server.mjs';
 import { actions, desk } from './desk-helpers.mjs';
 import { fakeRunTurn, json, tempRoom, testSettings } from './helpers.mjs';
@@ -350,4 +351,20 @@ test('only the house can take the brain or give it back', async t => {
   const house = await boot(true);
   for (const step of ['enter', 'leave']) assert.equal((await house.call('POST', `/desk/${step}`, {})).status, 200);
   assert.ok(existsSync(marker), 'the marker is the house’s to set and to take away');
+});
+
+test('in the house the Executive can offer an assistant, which waits for a click; the Desk alone does not know it', () => {
+  const reply = `Gladly.\n\`\`\`json\n${JSON.stringify({ actions: [{ type: 'assistant', text: 'you will be the one who looks after my lamps' }, { type: 'assistant', text: ' ' }] })}\n\`\`\``;
+  const [offer, empty] = parseReply(reply, { targets: [], house: true }).actions;
+  assert.deepEqual(offer, { n: 1, type: 'assistant', text: 'you will be the one who looks after my lamps', state: 'waiting' });
+  assert.equal(empty.state, 'refused');
+  assert.equal(parseReply(reply, { targets: [] }).actions[0].state, 'refused');
+});
+
+test('a yes to an assistant is noted once, and nothing else is made by the engine', async () => {
+  const { brain, executive, ask, act } = inVault(() => actions({ type: 'assistant', text: 'look after my lamps' }));
+  const before = brain.list().length, m = await ask(executive, 'you will look after my lamps');
+  assert.equal(act(executive, m, 1, 'accept').state, 'accepted');
+  assert.throws(() => act(executive, m, 1, 'accept'));
+  assert.equal(brain.list().length, before);
 });

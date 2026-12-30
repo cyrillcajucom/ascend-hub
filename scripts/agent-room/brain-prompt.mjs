@@ -91,6 +91,7 @@ function actionsHelp(path, now, desk) {
     ...logs.map(log => ['log', { values: log.values, ...at }, log.says]),
     ['note', { text: 'one fact on one line', ...(path.house ? at : {}) }, `note: keeps one fact worth remembering in ${path.house ? 'the notes of that path, or without a path in your own' : desk ? 'your own' : 'this path\'s'} notes, at most ${MAX_NOTE} characters. Use it for lasting facts such as dates, names, decisions and preferences. Do not repeat what the notes already say.`],
     ['new-path', { name: 'Short name' }, 'new-path: suggests a new path. The owner decides.'],
+    path.house && desk && ['assistant', { text: 'the owner\'s own sentence' }, 'assistant: when the owner wants somebody who keeps track of something for them or does one kind of thing for good ("you will be …", "I want someone who …", "track my …"). Copy their sentence. The house then looks around, suggests how it works, and the owner decides. Not for a single task, reminder or question, and not when a path below does it already.'],
     ...(desk ? [
       ['handoff', { text: 'the whole message', ...at }, `handoff: sends a message to the chat of a path, where its own AIs answer it.${path.house ? ' It starts only after the owner clicks.' : ''}`],
       ['ask', { agent: 'codex', text: 'the whole question' }, 'ask: asks Codex ("codex") or Gemini ("agy") one question. They see nothing but its text, so write everything they need into it. Their answer appears in this chat after yours.'],
@@ -247,6 +248,7 @@ function readExecutiveAction(value, { n, type, text }, { targets, house }, refus
   if (named && type === 'note' && !house) return refuse('The Executive cannot change the notes of a path.');
   if (named && !target && !['new-path', 'ask'].includes(type)) return refuse(`${APP.self} found no path called "${String(value.path).slice(0, 60)}".`);
   const place = target ? { path: target.id } : {};
+  if (type === 'assistant' && house) return text && text.length <= 1000 ? { n, type, text, state: 'waiting' } : refuse('It did not say what for.');
   if (!['ask', 'handoff', 'start'].includes(type)) {
     const action = readOwnAction(value, { n, type, text }, refuse);
     return action.state === 'done' && (type !== 'note' || house) ? { ...action, ...place } : action;
