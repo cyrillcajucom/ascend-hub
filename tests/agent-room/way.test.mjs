@@ -112,7 +112,7 @@ test('a debate with two AIs names two, and a missing judge is replaced', async (
   assert.equal(session.state.judge, 'agy');
   await session.kick();
   assert.deepEqual(calls.map(c => `${c.agent}:${c.stage}`), ['claude:opening', 'agy:opening', 'claude:critique', 'agy:critique', 'agy:verdict']);
-  assert.match(calls[0].prompt, /between two AI agents: Claude \(claude\) and Antigravity \(agy\)/);
+  assert.match(calls[0].prompt, /between two AI agents\./);
   assert.match(calls[2].prompt, /Critique the other answer:/);
 });
 

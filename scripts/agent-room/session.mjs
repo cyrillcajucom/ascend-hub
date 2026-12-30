@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomInt } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { buildInvocation, runTurn as realRunTurn } from './agents.mjs';
@@ -9,7 +9,7 @@ import { AGENT_IDS, extractJsonBlock, isReady, readPick, samePick, validateJudge
 import { PROJECT_NAME, freeName, resolveDebateFolder, resolveProjectDir, resolveRepo, roomError } from './paths.mjs';
 import { branchDiff, commitAll, commitDiff, commitOnly, putBack, untracked, createProject, patchOf, createWorktree, suggestCheck, deleteBranch, excludeFromGit, fastForward, finishWorktree, githubItem, headCommit, lastCommitDiff, linkDependencies, openPullRequest, postPrReview, producedFiles, renderPlan, resetTo, rollback, rootCommit, runCheck, workingDiff, coveragePercent, trackedFiles, treeAt } from './project.mjs';
 import { projectName } from './project-name.mjs';
-import { AGENT_NAMES, buildPrompt } from './prompts.mjs';
+import { AGENT_NAMES, buildPrompt, withNames } from './prompts.mjs';
 import { attention, GATES, names } from './attention.mjs';
 import { cleanLimits, DEFAULT_LIMITS, sessionLimitHit } from './limits.mjs';
 import { addNotes, memoryKey, readMemory, splitProposal } from './memory.mjs';
@@ -90,6 +90,12 @@ function chooseTeam(body, { bugfix, repos }) {
 }
 
 const inOrder = agents => AGENT_IDS.filter(id => agents.includes(id));
+
+// Which answer of a debate is A, B or C: by lot, because a fixed order could be learned.
+function drawLetters(agents) {
+  const left = ['A', 'B', 'C'].slice(0, agents.length);
+  return Object.fromEntries(inOrder(agents).map(id => [id, left.splice(randomInt(left.length), 1)[0]]));
+}
 const clock = iso => new Date(iso).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
 const ROOM_FILES = ['PLAN.md', 'SUMMARY.md']; // written by the room itself into a new project
 const inPlace = (place, line) => (place?.id ? `${place.id}/${line}` : line);
@@ -273,7 +279,7 @@ export class RoomSession {
       : ownQuestion.trim();
     const state = {
       id, mode: 'debate', subagents, project: basename(projectDir), projectDir, task, stage: 'opening', roles: null, judge: chosen,
-      agents: inOrder(agents), plan: null, debateTurns: 0, answer: null, pause: null, active: null, createdAt: new Date().toISOString(),
+      agents: inOrder(agents), letters: drawLetters(agents), plan: null, debateTurns: 0, answer: null, pause: null, active: null, createdAt: new Date().toISOString(),
       ...(pr ? { pr: { number: pr.number, title: pr.title, url: pr.url, base: pr.base, head: pr.head, posted: null } } : {}),
     };
     const session = new RoomSession({ dir: join(dataDir, 'sessions', id), settings, runTurn, state, transcript: [] });
@@ -402,7 +408,7 @@ export class RoomSession {
   // Every message gets a seq (for "what is new"); routing fields tell the deck where to draw it.
   // task: the number of the plan task the message is about.
   // task: the part it is about; ask: the question it asks or answers.
-  say(from, text, { to, kind, by, sub, usage, task, ask } = {}) {
+  say(from, text, { to, kind, by, sub, usage, task, ask, raw } = {}) {
     const last = this.transcript.at(-1)?.seq ?? this.transcript.length;
     const message = { at: new Date().toISOString(), seq: last + 1, from, text };
     if (to !== undefined) message.to = to;
@@ -412,6 +418,7 @@ export class RoomSession {
     if (usage) message.usage = usage;
     if (task) message.task = task;
     if (ask) message.ask = ask;
+    if (raw) message.raw = raw;
     this.transcript.push(message);
     appendJsonLine(join(this.dir, 'transcript.jsonl'), message);
   }
@@ -753,7 +760,8 @@ export class RoomSession {
         this.limited[agent] = 0;
         settleTroubles(this.state, task?.id ?? null, TURN_KINDS);
         if (!side) settleTroubles(this.state, null, TURN_KINDS);
-        this.say(agent, result.text, { to: typeof to === 'function' ? to(result.text) : to, usage: record.usage, task: task?.id, ask });
+        const text = withNames(result.text, this.state.letters);
+        this.say(agent, text, { to: typeof to === 'function' ? to(result.text) : to, usage: record.usage, task: task?.id, ask, raw: text === result.text ? undefined : result.text });
         return result.text;
       }
       const why = result.timedOut ? 'timed out' : result.error ?? (result.code === 0 ? 'returned no text' : `exited with code ${result.code}`);
@@ -1470,7 +1478,7 @@ export class RoomSession {
     // Openings must be independent, so they never see the conversation.
     const transcript = state.stage === 'opening' ? [] : this.transcript.filter(m => m.from !== 'room');
     const diff = state.pr ? readFileSync(join(this.dir, 'pr.diff'), 'utf8') : null;
-    const prompt = buildPrompt({ stage: state.stage, agent, roles: null, task: state.task, transcript, extra: { agents, diff, ownerNotes: state.ownerNotes } });
+    const prompt = buildPrompt({ stage: state.stage, agent, roles: null, task: state.task, transcript, extra: { agents, letters: state.letters, diff, ownerNotes: state.ownerNotes } });
     const text = await this.turn(agent, 'read', prompt, state.stage === 'opening' ? 'answering' : 'critiquing', state.stage === 'opening' ? [] : this.others(agent));
     if (text === null) return;
     state.debateTurns += 1;
@@ -1488,10 +1496,10 @@ export class RoomSession {
   async verdictStep() {
     const state = this.state;
     const transcript = this.transcript.filter(m => m.from !== 'room');
-    const text = await this.turn(state.judge, 'read', buildPrompt({ stage: 'verdict', agent: state.judge, roles: null, task: state.task, transcript, extra: { agreed: state.agreed, ownerNotes: state.ownerNotes } }), 'judging', [...this.agents]);
+    const text = await this.turn(state.judge, 'read', buildPrompt({ stage: 'verdict', agent: state.judge, roles: null, task: state.task, transcript, extra: { agreed: state.agreed, letters: state.letters, ownerNotes: state.ownerNotes } }), 'judging', [...this.agents]);
     if (text === null) return;
-    writeFileSync(join(this.dir, 'answer.md'), `${text}\n`, 'utf8');
-    state.answer = text;
+    state.answer = withNames(text, state.letters);
+    writeFileSync(join(this.dir, 'answer.md'), `${state.answer}\n`, 'utf8');
     state.stage = 'done';
     this.save();
     this.say('room', 'Verdict saved.');

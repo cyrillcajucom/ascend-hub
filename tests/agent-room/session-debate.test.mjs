@@ -27,14 +27,50 @@ test('a debate runs opening, critique and verdict read-only in the chosen folder
   assert.ok(calls.every(c => c.mode === 'read' && c.cwd === folder && c.timeoutMs === 4321));
   assert.doesNotMatch(calls[1].prompt, /codex opening/, 'openings are independent');
   assert.doesNotMatch(calls[2].prompt, /claude opening/);
-  assert.match(calls[3].prompt, /ANTIGRAVITY: agy opening/);
-  assert.match(calls[6].prompt, /CLAUDE: claude critique/);
+  const { letters } = session.state;
+  assert.ok(calls[3].prompt.includes(`Answer ${letters.agy}:\nagy opening`));
+  assert.ok(calls[6].prompt.includes(`Answer ${letters.claude} about the others:\nclaude critique`));
   assert.equal(session.state.stage, 'done');
   assert.equal(session.state.answer, '## Where they agree\nall (claude)');
   assert.equal(readFileSync(join(session.dir, 'answer.md'), 'utf8'), '## Where they agree\nall (claude)\n');
   assert.equal(existsSync(join(folder, '.git')), false, 'no git repo made in the folder');
   assert.equal(existsSync(buildsRoot), false, 'no build project made');
   assert.equal(session.view().mode, 'debate');
+});
+
+test('a debate hides who wrote what from the AIs, and shows it to the owner', async () => {
+  let letters;
+  const { calls, folder, opts } = setup(({ agent, stage }) => ({
+    text: stage === 'opening' ? `opinion ${agent.length}` : stage === 'critique' ? `Answer ${letters.claude} forgets backups.` : `## Where they agree\nAnswers ${letters.codex} and ${letters.agy} agree.`,
+  }));
+  const session = RoomSession.create(opts, { mode: 'debate', question: 'Which one?', folder, judge: 'agy' });
+  ({ letters } = session.state);
+  assert.deepEqual(Object.values(letters).sort(), ['A', 'B', 'C']);
+  await session.kick();
+  for (const c of calls.slice(3)) assert.doesNotMatch(c.prompt, /codex|claude|antigravity|gemini|agy/i, c.stage);
+  for (const c of calls.slice(3, 6)) assert.ok(c.prompt.includes(`Yours is Answer ${letters[c.agent]}.`), c.agent);
+  const critique = session.transcript.find(m => m.text.includes('backups'));
+  assert.equal(critique.text, 'Claude forgets backups.');
+  assert.ok(calls[6].prompt.includes(`Answer ${letters.claude} forgets backups.`), 'the judge reads it as it was written');
+  assert.equal(session.state.answer, '## Where they agree\nCodex and Antigravity agree.');
+  assert.equal(session.transcript.findLast(m => m.from === 'agy').text, session.state.answer);
+  assert.equal(readFileSync(join(session.dir, 'answer.md'), 'utf8'), `${session.state.answer}\n`);
+});
+
+test('the letters are drawn by lot', () => {
+  const { folder, opts } = setup(say);
+  const drawn = new Set(Array.from({ length: 40 }, () => Object.values(RoomSession.create(opts, { mode: 'debate', question: 'q', folder }).state.letters).join('')));
+  assert.ok(drawn.size > 1);
+});
+
+test('a debate that began before answers had letters still ends', async () => {
+  const { calls, folder, opts } = setup(say);
+  const session = RoomSession.create(opts, { mode: 'debate', question: 'q', folder });
+  delete session.state.letters;
+  await session.kick();
+  assert.match(calls[3].prompt, /ANTIGRAVITY: agy opening/);
+  assert.match(calls[6].prompt, /CLAUDE: claude critique/);
+  assert.equal(session.state.stage, 'done');
 });
 
 test('debate input is validated before anything runs', () => {

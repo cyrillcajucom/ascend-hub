@@ -34,6 +34,27 @@ export function transcriptTail(messages, { maxMessages = 20, maxChars = 12_000 }
   return lines.join('\n');
 }
 
+// While answers are judged they have letters instead of names, so that nobody favours itself or a maker.
+// They stand in the order of their letters: the order in which the AIs spoke would give them away.
+function withLetters(messages, letters, maxChars) {
+  const seen = new Set();
+  const parts = messages.map(m => {
+    const first = !seen.has(m.from);
+    seen.add(m.from);
+    return { order: (first ? '0' : '1') + letters[m.from], head: `Answer ${letters[m.from]}${first ? '' : ' about the others'}:`, text: m.raw ?? m.text };
+  }).sort((a, b) => a.order.localeCompare(b.order));
+  const room = Math.floor(maxChars / Math.max(1, parts.length)) - 50; // the head and the note that it was cut
+  return parts.map(p => `${p.head}\n${cap(p.text, Math.max(0, room))}`).join('\n\n');
+}
+
+// The owner reads the names again.
+export function withNames(text, letters = {}) {
+  const names = Object.fromEntries(Object.entries(letters).map(([id, letter]) => [letter, AGENT_NAMES[id]]));
+  const one = '[A-C](?![\\w#+])';
+  const said = new RegExp(`\\b(?:[Aa]nswers?|ANSWERS?)\\s+(${one}(?:(?:\\s*,)?\\s*(?:,|and|or|&|/)\\s*${one})*)`, 'g');
+  return String(text).replace(said, (all, list) => (list.match(/\b[A-C]\b/g).every(l => names[l]) ? list.replace(/\b[A-C]\b/g, l => names[l]) : all));
+}
+
 // The role sets the owner turned on, one line each, with the agents wearing them.
 // Always-on sets are habits for everyone, not roles, so they are never offered here.
 function setLines(roleSets, roles) {
@@ -285,7 +306,8 @@ function stageRules(stage, agent, roles, extra, roleSets = []) {
       return docsRules(extra);
     case 'opening':
       return [
-        `This is a debate between ${count[agents.length]} AI agents: ${everyone}. Answer the owner's question on your own, without seeing the other agents' answers.`,
+        `This is a debate between ${count[agents.length]} AI agents. Answer the owner's question on your own, without seeing the other agents' answers.`,
+        extra.letters ? 'The others will judge your answer without knowing whose it is. Do not say which AI you are.' : '',
         'You may read files in the current folder to ground your answer in the real code. You are read-only: Do not edit files or run commands that change anything.',
         'Give a clear position, your main reasons and the risks. Keep it under 400 words.',
         extra.diff ? '' : 'End with your answer in one to five words, as a fenced json block:\n```json\n{"pick": "one to five words"}\n```',
@@ -293,6 +315,7 @@ function stageRules(stage, agent, roles, extra, roleSets = []) {
     case 'critique':
       return [
         'This is the critique round of a debate. The opening answers (and any earlier critiques) are in the conversation below.',
+        extra.letters ? `Nobody is told who wrote which answer. Yours is Answer ${extra.letters[agent]}. Always write "Answer A" in full, never the letter alone, and do not guess who is who.` : '',
         `Critique the other ${agents.length > 2 ? 'two answers' : 'answer'}: what is wrong, missing or risky, and what is better than yours. Then state whether you keep or revise your own position, and why.`,
         'You are read-only: Do not edit files or run commands that change anything. Keep it under 400 words.',
       ].filter(Boolean).join('\n');
@@ -302,8 +325,13 @@ function stageRules(stage, agent, roles, extra, roleSets = []) {
         'You are the judge of this debate. Read the whole conversation below and write the combined answer for the owner in Markdown, with exactly these sections:',
         '## Where they agree',
         '## Where they disagree',
+        '## Only one said',
         '## Recommendation',
-        'Be fair to every agent, including yourself, and say who argued what. Reply with the Markdown only. Do not edit files.',
+        'Under "Only one said" goes what a single answer saw and no other took up, right or wrong; write "Nothing" when there is none.',
+        extra.letters
+          ? 'Nobody is told who wrote which answer, and one of them may be yours. Judge only what they say, do not guess who is who, and say which answer argued what, always in full as "Answer A", never the letter alone.'
+          : 'Be fair to every agent, including yourself, and say who argued what.',
+        'Reply with the Markdown only. Do not edit files.',
       ].filter(Boolean).join('\n');
     default:
       throw new Error(`Unknown stage ${stage}`);
@@ -358,9 +386,10 @@ export function buildPrompt({ stage, agent, roles, task, planText = '', transcri
   if (extra.goesOn) return `Room stage: ${stage}\n${docsRules(extra)}`; // the same talk that wrote the summary
   if (stage === 'answer') return `Room stage: ${stage}\n${answerRules(agent, extra)}`;
   const mine = rolesOf(agent, roles);
+  const letters = (stage === 'critique' || stage === 'verdict') && extra.letters;
   const fixed = [
     `Room stage: ${stage}`,
-    `You are ${AGENT_NAMES[agent]} (${agent}) in the Ascend Agent Room${mine.length ? `, roles: ${mine.join(', ')}` : ''}.`,
+    letters ? 'You are one of the AI agents in the Ascend Agent Room.' : `You are ${AGENT_NAMES[agent]} (${agent}) in the Ascend Agent Room${mine.length ? `, roles: ${mine.join(', ')}` : ''}.`,
     '',
     stageRules(stage, agent, roles, extra, roleSets),
     templateRules(stage, extra),
@@ -375,6 +404,7 @@ export function buildPrompt({ stage, agent, roles, task, planText = '', transcri
     planText ? `\nPLAN.md:\n${cap(planText, 6000)}` : '',
     extra.diff && (stage === 'opening' || stage === 'critique') ? `\nPULL REQUEST DIFF:\n${cap(extra.diff, 12_000)}` : '',
   ].join('\n');
+  if (letters && transcript.length) return `${fixed}\n\nCONVERSATION SO FAR:\n${withLetters(transcript, letters, MAX_PROMPT_CHARS - fixed.length - 40)}`;
   const tail = transcriptTail(transcript, { maxChars: Math.max(0, Math.min(12_000, MAX_PROMPT_CHARS - fixed.length - 40)) });
   return tail ? `${fixed}\n\nCONVERSATION SO FAR:\n${tail}` : fixed;
 }
