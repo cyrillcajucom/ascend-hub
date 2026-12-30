@@ -88,7 +88,7 @@ export function deskRoute({ brain, desk, settings, tasks, reminders, trackers, b
   }
   if (verb === 'chat') return { status: 202, body: { message: desk.ask(id, body) } };
   if (verb === 'retry') {
-    desk.retry(id, { fresh: body?.fresh === true, along: body?.along });
+    desk.retry(id, { fresh: body?.fresh === true, along: body?.along, alongFor: body?.alongFor });
     return { status: 202, body: { ok: true } };
   }
   if (verb === 'act') return { status: 200, body: { message: desk.act(id, body) } };

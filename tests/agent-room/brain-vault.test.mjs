@@ -409,3 +409,15 @@ test('the owner chooses who the Executive is; that one gets nothing from a path 
   assert.throws(() => brain.update('executive', { name: 'Boss' }), { code: 'PATH_FIXED' });
   assert.equal(new brain.constructor(brain.settings).get('executive').agents[0], 'agy', 'it stays after a restart');
 });
+
+test('trying again gives the chosen Executive what the house knows, too', async () => {
+  let refuse = true;
+  const { chat, brain, calls } = inVault(() => (refuse ? { ok: false } : { text: 'Fine.' }));
+  brain.update('executive', { ai: 'codex' });
+  chat.ask('executive', { text: 'Hello' });
+  await chat.settled('executive');
+  refuse = false;
+  deskRoute({ brain, desk: chat }, 'POST', '/desk/paths/executive/retry', { along: 'FROM THE HOUSE', alongFor: 'codex' });
+  await chat.settled('executive');
+  assert.match(calls.at(-1).prompt, /FROM THE HOUSE/);
+});
