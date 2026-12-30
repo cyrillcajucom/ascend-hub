@@ -304,3 +304,13 @@ test('a build or debate waits for a click and then joins the Agent Room\'s queue
   assert.match((await ask(executive, 'again')).actions[1].why, /Agent Room cannot build/);
   assert.equal(tasks.archived, false);
 });
+
+test('another AI as the Executive can ask Claude, and Claude\'s answer is not the Executive\'s', async () => {
+  const { brain, calls, ask, executive } = desk(({ agent }) => (agent === 'codex' ? actions({ type: 'ask', agent: 'claude', text: 'Which of the two logos is better?' }) : { text: 'The first.' }));
+  await ask(executive, 'Hello');
+  assert.match(calls.at(-1).prompt, /asks Codex \("codex"\) or Gemini \("agy"\) one question/);
+  brain.update('executive', { ai: 'codex' });
+  await ask(executive, 'Ask Claude which logo is better');
+  assert.match(calls.at(-2).prompt, /asks Claude \("claude"\) or Gemini \("agy"\) one question/);
+  assert.deepEqual(brain.chat('executive').slice(-2).map(m => [m.from, m.lead]), [['codex', true], ['claude', false]]);
+});

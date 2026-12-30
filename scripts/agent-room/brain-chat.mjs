@@ -151,7 +151,7 @@ export class DeskChat {
     const result = await this.runAgent(agent, choice, { prompt: consultPrompt({ agent, question: text, now: new Date(this.now()) }), repo: null, signal: turn.controller.signal });
     if (turn.controller.signal.aborted) return;
     const answer = result.text?.trim();
-    this.brain.append(id, answer ? { from: agent, text: answer, level: 'normal', auto: false, model: choice.model, ...(sources.length ? { sources } : {}), ms: Date.now() - started }
+    this.brain.append(id, answer ? { from: agent, lead: false, text: answer, level: 'normal', auto: false, model: choice.model, ...(sources.length ? { sources } : {}), ms: Date.now() - started }
       : { from: 'hub', text: `${DESK_NAMES[agent]} could not answer: ${result.why ?? 'gave no answer'}.` });
     this.brain.save(`desk: ${id}`);
   }
