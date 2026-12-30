@@ -119,7 +119,7 @@ function cleanOne(dataDir, { id, how }) {
 const SESSION_ID = /^\d+-[0-9a-f]{6}$/;
 const SCORE_DAYS = new Set(['7', '30', 'all']);
 
-const summaryOf = s => ({ id: s.id, mode: s.mode ?? 'build', project: s.project, stage: s.stage, title: String(s.task ?? '').split('\n')[0].slice(0, 80), createdAt: s.createdAt });
+const summaryOf = s => ({ id: s.id, mode: s.mode ?? 'build', project: s.project, folder: s.repo?.dir ?? s.projectDir, stage: s.stage, title: String(s.task ?? '').split('\n')[0].slice(0, 80), createdAt: s.createdAt });
 const sessionIds = root => (existsSync(root) ? readdirSync(root).filter(id => SESSION_ID.test(id)).sort().reverse() : []);
 
 // The history list: newest first, a one-line summary each.
