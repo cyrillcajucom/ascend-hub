@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { parseReply } from '../../scripts/agent-room/brain-prompt.mjs';
+import { deskRoute } from '../../scripts/agent-room/brain-routes.mjs';
 import { startRoomServer } from '../../scripts/agent-room/server.mjs';
 import { actions, desk } from './desk-helpers.mjs';
 import { fakeRunTurn, json, tempRoom, testSettings } from './helpers.mjs';
