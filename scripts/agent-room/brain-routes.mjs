@@ -1,11 +1,12 @@
+import { readOffer } from './brain-prompt.mjs';
 import { EXECUTIVE } from './brain.mjs';
 import { listDebateFolders, roomError } from './paths.mjs';
 import { projectKey } from './project-page.mjs';
 
-const PATHS = /^\/desk\/paths\/([a-z0-9-]+)(?:\/(notes|chat|retry|act|items|delete))?$/;
+const PATHS = /^\/desk\/paths\/([a-z0-9-]+)(?:\/(notes|chat|retry|act|items|do|undo|delete))?$/;
 const FILE = /^\/desk\/paths\/([a-z0-9-]+)\/files\/(m-[0-9a-f]{12})\/(\d{1,3})$/;
 const MAX_MESSAGES = 200;
-const invalid = () => roomError('ITEM_INVALID', 'An item is changed with its list, its ref and what to do: done, open or remove.');
+const invalid = () => roomError('ITEM_INVALID', 'An item is changed with its list, its ref and what to do: done, open, remove, later or change.');
 
 // The Desk's requests as { status, body }, an attached file as { file }, or null when the request is not one of them. Errors are thrown with a code.
 // Everything the owner changes here also goes into the brain's local history. agentRoom: what the Agent Room does now;
@@ -28,6 +29,13 @@ export function deskRoute({ brain, desk, settings, tasks, reminders, trackers, b
   }
   // For Vision, which says them aloud. Hub's own page never asks for this, and Hub does not pass it on.
   if (route === 'GET /desk/due') return { status: 200, body: { due: reminders.due().map(({ id, text, at, dueSince }) => ({ id, text, at, dueSince })) } };
+  // Only in the house: it takes the brain, or gives it back to version 1.
+  if (settings.house && ['POST /desk/enter', 'POST /desk/leave'].includes(route)) {
+    if (route.endsWith('enter')) brain.enter();
+    else brain.leave();
+    brain.save(`desk: ${route.slice(11)}`);
+    return { status: 200, body: { ok: true } };
+  }
   if (route === 'POST /desk/briefs') {
     const times = briefs.setTimes(body);
     brain.save('desk: brief times');
@@ -88,6 +96,22 @@ export function deskRoute({ brain, desk, settings, tasks, reminders, trackers, b
     brain.save(`desk: ${id} ${body.list}`);
     return { status: 200, body: { ok: true } };
   }
+  // What a chat outside of the Desk offers for this path, by the same rules. said: the owner's own words there. from: the
+  // paths whose notes the AI had read.
+  if (verb === 'do') {
+    const path = brain.get(id);
+    if (path.archived) throw roomError('PATH_ARCHIVED', 'Restore this path first.');
+    const action = desk.actions.perform(id, readOffer(body, path), { said: typeof body.said === 'string' ? body.said : '', drew: Array.isArray(body.from) ? body.from.filter(f => f !== id) : [], now });
+    brain.save(`desk: ${id}`);
+    return { status: 200, body: { action } };
+  }
+  if (verb === 'undo') {
+    const { path: _path, ...action } = body.action ?? {};
+    if (!['task', 'done', 'bug', 'remind', 'log'].includes(action.type)) throw roomError('ACTION_UNKNOWN');
+    const change = desk.actions.undo(brain.get(id).id, action);
+    brain.save(`desk: ${id}`);
+    return { status: 200, body: { action: { ...action, ...change } } };
+  }
   // Deleting cannot be undone in the Desk, so the owner types the path's name.
   if (brain.get(id).name !== body.name) throw roomError('PATH_NAME_MISMATCH', 'Type the name of this path exactly to delete it.');
   if (desk.thinking(id)) throw roomError('PATH_BUSY', 'This path is still answering.');
@@ -102,12 +126,14 @@ export function deskRoute({ brain, desk, settings, tasks, reminders, trackers, b
 }
 
 // The owner ticks, reopens or removes one thing that Hub keeps for this path.
-function changeItem({ brain, tasks, reminders, trackers, now }, id, { list, ref, do: what, dueSince }) {
+function changeItem({ brain, tasks, reminders, trackers, now }, id, { list, ref, do: what, dueSince, at, text, repeat }) {
   if (list === 'tasks' && ['done', 'open'].includes(what)) tasks.set(id, ref, what === 'done', now);
   else if (list === 'tasks' && what === 'remove') tasks.remove(id, ref);
-  else if (list === 'reminders' && ['done', 'remove'].includes(what)) {
+  else if (list === 'reminders' && ['done', 'remove', 'later', 'change'].includes(what)) {
     if (!reminders.list().some(r => r.id === ref && r.path === id)) throw roomError('REMINDER_UNKNOWN', 'This reminder is no longer there.');
     if (what === 'done') reminders.done(ref, dueSince, now);
+    else if (what === 'later') reminders.later(ref, { at, dueSince }, now);
+    else if (what === 'change') reminders.change(ref, { at, text, repeat }, now);
     else reminders.remove(ref);
   } else if (list === 'tracker' && what === 'remove') {
     const { tracker } = brain.get(id);

@@ -3,7 +3,7 @@ import { mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildInvocation, runTurn as realRunTurn } from './agents.mjs';
-import { briefPrompt, consultPrompt, deskPrompt, DESK_NAMES, GOAL, MAX_MESSAGE, parseReply, teamPrompt } from './brain-prompt.mjs';
+import { APP, briefPrompt, consultPrompt, deskPrompt, DESK_NAMES, GOAL, MAX_MESSAGE, parseReply, teamPrompt } from './brain-prompt.mjs';
 import { EXECUTIVE, fullName } from './brain.mjs';
 import { isGeneral, savedAnswer } from './cache.mjs';
 import { cleanUpload, DeskFiles } from './desk-files.mjs';
@@ -181,7 +181,7 @@ export class DeskChat {
   // A team's question about a project folder, answered from the notes of the path that works in it; null when they do not say.
   // The whole team hears the answer, so each of its AIs must be allowed to read everything it may come from.
   async answerForTeam({ question, repo, agents, signal = new AbortController().signal }) {
-    if (this.stateOf?.('claude') === 'offline' || (this.coolingUntil.claude ?? 0) > this.now()) return null;
+    if (this.brain.elsewhere || this.stateOf?.('claude') === 'offline' || (this.coolingUntil.claude ?? 0) > this.now()) return null;
     const team = [...new Set(['claude', ...agents])];
     const all = this.brain.list();
     const path = all.find(p => !p.archived && p.repo && samePath(p.repo, repo) && team.every(a => this.brain.readers(p.id, all).includes(a)));
@@ -210,7 +210,7 @@ export class DeskChat {
   async answer(id, question, turn) {
     const started = Date.now();
     const executive = id === EXECUTIVE;
-    const path = executive ? { ...this.brain.get(id), targets: this.actions.targets() } : this.brain.get(id);
+    const path = executive ? { ...this.brain.get(id), targets: this.actions.targets(), house: this.settings.house } : this.brain.get(id);
     const allowed = this.brain.readers(id);
     const auto = !question.level;
     let level = question.level ?? pickLevel(question.text, { sources: executive ? 0 : this.brain.sources(id).length, code: Boolean(path.repo || question.files) });
@@ -274,7 +274,8 @@ export class DeskChat {
       const from = this.brain.noteSources(path);
       const lines = this.brain.notes(path).text.split('\n');
       const open = lines.filter(line => mayUse(from.get(line.trim()) ?? []));
-      return { notes: open.join('\n'), hidden: lines.length - open.length };
+      const index = this.brain.index(path).trim();
+      return { notes: `${open.join('\n')}${index ? `\n\nThe list of its other notes:\n${index}` : ''}`, hidden: lines.length - open.length };
     };
     const messages = this.brain.chat(id);
     const chat = messages.slice(0, messages.findIndex(m => m.id === question.id)).filter(m => (m.from !== 'hub' || m.short) && mayUse(m.sources ?? []));
@@ -333,7 +334,7 @@ export class DeskChat {
       const invocation = buildInvocation(agent, 'read', prompt, { cwd, settings: withModel(this.settings, agent, choice), outFile, subagents: false,
         addDirs: repo && files ? [files.dir] : [], chat: { files: Boolean(repo || files), images: files?.images } });
       const result = await this.runTurn(invocation, { cwd, timeoutMs: this.settings.timeouts.chat, signal: AbortSignal.any([signal, controller.signal]), onEvent });
-      if (blocked) return { why: 'ran a command Hub does not allow' };
+      if (blocked) return { why: `ran a command ${APP.self} does not allow` };
       if (!result.ok) return { why: this.failure(agent, result, errors) };
       this.limited[agent] = 0;
       return { text: result.text };

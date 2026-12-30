@@ -1,3 +1,4 @@
+import { APP } from './brain-prompt.mjs';
 import { EXECUTIVE, fullName, pathNamed } from './brain.mjs';
 import { AGENT_IDS } from './parse.mjs';
 import { resolveRepo, roomError } from './paths.mjs';
@@ -7,7 +8,7 @@ import { entryText } from './trackers.mjs';
 import { newBuild } from './tray.mjs';
 
 // Problems the owner reads as the reason under an action; anything else is a real error.
-const REFUSALS = new Set(['NOTES_TOO_LONG', 'TASK_INVALID', 'TASK_UNKNOWN', 'TASKS_UNREADABLE', 'REMINDER_INVALID', 'REMINDERS_UNREADABLE', 'ENTRY_INVALID', 'ENTRY_UNKNOWN', 'TRACKER_UNAVAILABLE', 'PATH_BUSY', 'PATH_ARCHIVED']);
+const REFUSALS = new Set(['NOTES_TOO_LONG', 'TASK_INVALID', 'TASK_UNKNOWN', 'TASKS_UNREADABLE', 'REMINDER_INVALID', 'REMINDERS_UNREADABLE', 'ENTRY_INVALID', 'ENTRY_UNKNOWN', 'TRACKER_UNAVAILABLE', 'PATH_BUSY', 'PATH_ARCHIVED', 'VAULT_GONE']);
 const IN_A_PATH = ['task', 'bug', 'done', 'log', 'correct']; // the Executive has no list or tracker of its own
 const MAX_OFFERS = 8;
 const THEN = { daily: ', then every day', weekdays: ', then every weekday', weekly: ', then every week' };
@@ -43,18 +44,18 @@ export class DeskActions {
     const sourcesOf = text => (isOwn(text, said) ? [] : drew);
     try {
       const path = action.path ?? (pathId === EXECUTIVE && IN_A_PATH.includes(action.type) ? this.onlyPlace(action) : undefined);
-      return { ...action, ...(path ? { path } : {}), ...this.carryOut(path ?? pathId, action, { asked, sourcesOf, now }) };
+      return { ...action, ...(path ? { path } : {}), ...this.carryOut(path ?? pathId, action, { asked, sourcesOf, own: isOwn(action.text ?? '', said), now }) };
     } catch (error) {
       if (!error.refused && !REFUSALS.has(error.code)) {
         if (!keep) throw error;
         console.warn(`Desk: ${action.type} in ${pathId} was not saved (${error.message}).`);
-        return { ...action, state: 'refused', why: 'Hub could not save it. Another program may have the file open.' };
+        return { ...action, state: 'refused', why: `${APP.self} could not save it. Another program may have the file open.` };
       }
       return { ...action, state: 'refused', why: error.code === 'NOTES_TOO_LONG' ? 'The notes of this path are full.' : reason(error) };
     }
   }
 
-  carryOut(pathId, action, { asked, sourcesOf, now }) {
+  carryOut(pathId, action, { asked, sourcesOf, own, now }) {
     const { type, text, ref, at, repeat, values, kcal } = action;
     if (type === 'start') {
       this.startBody(action); // says now what would fail after the click
@@ -64,11 +65,14 @@ export class DeskActions {
     if (type === 'handoff') {
       const readers = this.brain.readers(pathId);
       if (!readers.length) refuse('No AI is allowed by every path that one reads.');
+      if (this.brain.settings.house) return { state: 'waiting' }; // the chats of the paths are the house's own
       if (!this.mayRead(readers, sourcesOf(text))) return { state: 'waiting' };
       this.handOver(pathId, text, sourcesOf(text));
       return {};
     }
     if (type === 'bug' && !this.brain.get(pathId).repo) refuse('A bug list belongs to a path with a project folder.');
+    // The house checks what an AI would keep. The owner's own sentence needs no check.
+    if (type === 'note' && this.brain.settings.house && pathId !== EXECUTIVE && !own) return { state: 'waiting' };
     if (type === 'note') return this.brain.addNote(pathId, text) ? { sources: sourcesOf(text) } : refuse('It is already in the notes.');
     if (type === 'task' || type === 'bug') {
       if (this.tasks.list(pathId).some(t => !t.doneAt && t.text.toLowerCase() === text.toLowerCase())) refuse('It is already in the list.');
@@ -252,7 +256,7 @@ export class DeskActions {
       }
       this.room.start(body);
     }
-    if (type === 'handoff') this.handOver(action.path, text, []);
+    if (type === 'handoff' && !this.brain.settings.house) this.handOver(action.path, text, []);
     if (['ask', 'handoff', 'start'].includes(type)) return { state: 'accepted' };
     const { n: _n, ...done } = this.perform(pathId, { ...action, state: 'done' }, { said: `${text} ${JSON.stringify(action.values ?? '')}`, now });
     return done;

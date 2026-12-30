@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { AGENT_IDS } from './parse.mjs';
 import { resolveDebateFolder, roomError } from './paths.mjs';
 import { commitAll, initRepo } from './project.mjs';
@@ -8,6 +8,7 @@ import { readJson, writeFileAtomic, writeJsonAtomic } from './store.mjs';
 import { TRACKERS } from './trackers.mjs';
 
 export const MAX_NOTES = 20_000;
+const MAX_VAULT_NOTES = 200_000; // a note of the owner's own vault may be longer than what this page takes
 // The assistant at the top of the Desk. It has a chat and notes like a path, but it is not one: it is never listed, cannot
 // change, and only Claude answers there.
 export const EXECUTIVE = 'executive';
@@ -18,6 +19,7 @@ const PATH_ID = /^[a-z0-9-]{1,40}-[0-9a-f]{6}$/;
 
 const slug = name => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40).replace(/^-|-$/g, '') || 'path';
 const hex = bytes => randomBytes(bytes).toString('hex');
+const GONE = 'Your brain’s folder is not there.';
 const versionOf = text => createHash('sha256').update(text).digest('hex').slice(0, 12);
 
 // "Work / Tasks"
@@ -42,10 +44,15 @@ function cleanName(value) {
 
 // The Desk's paths, notes and chats: plain files under brainRoot, one folder per path (path.json, notes.md, chat.jsonl).
 // Everything is read from disk each time, so the files are the only truth. Only Hub writes here; the AIs never do.
+// settings.vault: the owner's folder of notes. A path with a folder in it keeps its notes there, as wiki/Notes.md.
 export class Brain {
   constructor(settings) {
     this.settings = settings;
   }
+
+  // Version 1 and the house can both read this folder, and only one of them has it: the marker says which.
+  // settings.house: this engine is the house's.
+  get elsewhere() { return existsSync(join(this.settings.brainRoot, 'in-the-house.json')) !== Boolean(this.settings.house); }
 
   file(id, name = '') {
     if (id === EXECUTIVE) return join(this.settings.brainRoot, EXECUTIVE, name);
@@ -59,7 +66,7 @@ export class Brain {
     const paths = (existsSync(root) ? readdirSync(root) : []).filter(id => PATH_ID.test(id)).flatMap(id => {
       try {
         const saved = readJson(this.file(id, 'path.json'));
-        return saved ? [{ id, tracker: null, ...saved }] : [];
+        return saved ? [{ id, tracker: null, ...(this.settings.vault ? { folder: null } : {}), ...saved }] : [];
       } catch (error) {
         console.warn(`Desk: ${id}/path.json cannot be read (${error.message}).`);
         return [];
@@ -83,7 +90,7 @@ export class Brain {
     if (id !== EXECUTIVE && !existsSync(this.file(id, 'path.json'))) throw roomError('PATH_UNKNOWN', id);
   }
 
-  create({ name, parent = null, looks = [], kind = 'path' } = {}) {
+  create({ name, parent = null, looks = [], kind = 'path', folder } = {}) {
     const all = this.list();
     if (kind !== 'path' && kind !== 'mix') throw roomError('PATH_KIND_INVALID', String(kind));
     const cleaned = cleanName(name);
@@ -94,7 +101,7 @@ export class Brain {
     const id = `${slug(cleaned)}-${hex(3)}`;
     // Two paths made in the same millisecond still keep their order.
     const createdAt = new Date(Math.max(Date.now(), ...all.map(p => Date.parse(p.createdAt) + 1))).toISOString();
-    this.write(id, { name: cleaned, kind, parent, looks: this.cleanLooks(looks, { id, kind, looks: [] }, all), agents: parent ? this.get(parent, all).agents : [...AGENT_IDS], repo: null, archived: false, createdAt });
+    this.write(id, { name: cleaned, kind, parent, looks: this.cleanLooks(looks, { id, kind, looks: [] }, all), agents: parent ? this.get(parent, all).agents : [...AGENT_IDS], repo: null, archived: false, ...(folder === undefined ? {} : { folder: this.cleanFolder(folder, id, all) }), createdAt });
     return this.get(id);
   }
 
@@ -119,7 +126,9 @@ export class Brain {
       if (typeof change.archived !== 'boolean') throw roomError('PATH_ARCHIVED_INVALID');
       next.archived = change.archived;
     }
+    if (change.folder !== undefined) next.folder = this.cleanFolder(change.folder, id, all);
     this.write(id, next);
+    if (change.folder !== undefined) this.bringNotes(id);
     return this.get(id);
   }
 
@@ -162,6 +171,16 @@ export class Brain {
     return looks;
   }
 
+  // A folder inside the vault, with "/" between its parts. No other path has it.
+  cleanFolder(value, id, all) {
+    const parts = typeof value === 'string' ? value.split('/') : [];
+    const { vault } = this.settings;
+    if (!vault || !parts.length || parts.some(p => !p.trim() || p.startsWith('.') || /[\\:]/.test(p))) throw roomError('PATH_FOLDER_INVALID', 'Choose a folder inside your brain.');
+    const same = p => p.folder && resolve(vault, p.folder).toLowerCase() === resolve(vault, value).toLowerCase();
+    if (all.some(p => p.id !== id && same(p))) throw roomError('PATH_FOLDER_INVALID', 'This folder belongs to another path.');
+    return value;
+  }
+
   // What a path reads besides itself: its own sub paths and the paths it looks at. Their own looks do not come along.
   // The Executive reads every path that allows Claude.
   sources(id, all = this.list()) {
@@ -176,27 +195,77 @@ export class Brain {
     return AGENT_IDS.filter(agent => involved.every(p => p.agents.includes(agent)));
   }
 
+  // The path's folder in the vault, or null.
+  home(id) {
+    if (!this.settings.vault || id === EXECUTIVE) return null;
+    const folder = readJson(this.file(id, 'path.json'))?.folder;
+    return folder ? join(this.settings.vault, ...folder.split('/')) : null;
+  }
+
+  // gone: the vault is not there right now, such as on a drive that is not plugged in.
   notes(id) {
     this.known(id);
-    const file = this.file(id, 'notes.md');
+    const home = this.home(id);
+    const file = home ? join(home, 'wiki', 'Notes.md') : this.file(id, 'notes.md');
     const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
-    return { text, version: versionOf(text) };
+    return { text, version: versionOf(text), ...(home && !existsSync(this.settings.vault) ? { gone: true } : {}) };
+  }
+
+  // What the path's list of notes says, or ''.
+  index(id) {
+    const home = this.home(id);
+    const file = home && join(home, 'wiki', 'Index.md');
+    return file && existsSync(file) ? readFileSync(file, 'utf8') : '';
+  }
+
+  // Notes written before the path had a folder, or in version 1 since, come along. The old file stays as it is.
+  bringNotes(id) {
+    const old = this.file(id, 'notes.md');
+    if (!this.home(id) || !existsSync(old)) return;
+    const text = readFileSync(old, 'utf8');
+    const saved = readJson(this.file(id, 'path.json'));
+    if (saved.notesFrom === versionOf(text)) return;
+    const now = this.notes(id);
+    const there = new Set(now.text.split('\n').map(l => l.trimEnd()));
+    const missing = text.split('\n').filter(l => l.trim() && !there.has(l.trimEnd())).join('\n');
+    if (missing) this.writeNotes(id, `${now.text}${now.text && !now.text.endsWith('\n') ? '\n' : ''}${missing}\n`, now.version);
+    this.write(id, { ...saved, notesFrom: versionOf(text) });
+  }
+
+  // The house takes the brain, or gives it back with the notes as they are now.
+  enter() { for (const { id, folder } of this.list()) if (folder) this.bringNotes(id); }
+
+  leave() {
+    for (const { id, folder } of this.list()) {
+      if (!folder) continue;
+      const { text, version, gone } = this.notes(id);
+      if (gone) throw roomError('VAULT_GONE', GONE);
+      writeFileAtomic(this.file(id, 'notes.md'), text);
+      this.write(id, { ...readJson(this.file(id, 'path.json')), notesFrom: version });
+    }
   }
 
   // version: what the writer last read. A stale one is refused, so two hands never overwrite each other silently.
   writeNotes(id, text, version) {
     if (typeof text !== 'string') throw roomError('NOTES_INVALID');
-    if (this.notes(id).version !== version) throw roomError('NOTES_CHANGED', 'These notes changed since you opened them.');
-    const clean = text.replace(/\r\n?/g, '\n');
-    if (clean.length > MAX_NOTES) throw roomError('NOTES_TOO_LONG', `Notes hold up to ${MAX_NOTES} characters.`);
-    writeFileAtomic(this.file(id, 'notes.md'), clean);
+    const now = this.notes(id);
+    if (now.gone) throw roomError('VAULT_GONE', GONE);
+    if (now.version !== version) throw roomError('NOTES_CHANGED', 'These notes changed since you opened them.');
+    const home = this.home(id);
+    const clean = home ? text : text.replace(/\r\n?/g, '\n'); // a file of the vault keeps the line ends it has
+    const most = home ? MAX_VAULT_NOTES : MAX_NOTES;
+    if (clean.length > most) throw roomError('NOTES_TOO_LONG', `Notes hold up to ${most} characters.`);
+    if (home) {
+      const file = join(home, 'wiki', 'Notes.md');
+      (this.settings.writeNote ?? writeFileAtomic)(file, clean, existsSync(file) ? now.text : null);
+    } else writeFileAtomic(this.file(id, 'notes.md'), clean);
     return this.notes(id);
   }
 
   // False when the notes already hold this line.
   addNote(id, line) {
     const { text, version } = this.notes(id);
-    if (text.split('\n').includes(`- ${line}`)) return false;
+    if (text.split('\n').some(l => l.trimEnd() === `- ${line}`)) return false;
     this.writeNotes(id, `${text}${text && !text.endsWith('\n') ? '\n' : ''}- ${line}\n`, version);
     return true;
   }
@@ -205,7 +274,7 @@ export class Brain {
   dropNote(id, line) {
     const { text, version } = this.notes(id);
     const lines = text.split('\n');
-    const at = lines.lastIndexOf(`- ${line}`);
+    const at = lines.findLastIndex(l => l.trimEnd() === `- ${line}`);
     if (at < 0) return false;
     this.writeNotes(id, lines.toSpliced(at, 1).join('\n'), version);
     return true;

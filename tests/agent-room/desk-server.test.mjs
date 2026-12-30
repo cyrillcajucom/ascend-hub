@@ -228,6 +228,27 @@ test('tasks, reminders and entries are ticked off and removed by their own path 
   assert.deepEqual([empty.tasks, empty.reminders, empty.tracker.today], [[], [], []]);
 });
 
+test('a due reminder is moved or changed by its own path only', async t => {
+  const { call, make, clock } = await boot(t);
+  const work = await make({ name: 'Work' });
+  const other = await make({ name: 'Projects' });
+  const set = await call('POST', `/desk/paths/${work.id}/chat`, { text: 'remind me tomorrow at 9:00 to call back' });
+  assert.equal(set.status, 202);
+  const one = async () => (await call('GET', `/desk/paths/${work.id}`)).body.reminders[0];
+  const { id, at } = await one();
+  clock.add(48 * 60 * 60_000);
+  await until(async () => (await one()).dueSince);
+  const { dueSince } = await one();
+  const soon = new Date(Date.now() + 49 * 60 * 60_000).toISOString();
+  const change = (path, body) => call('POST', `/desk/paths/${path.id}/items`, { list: 'reminders', ref: id, ...body });
+  assert.equal((await change(other, { do: 'later', at: soon, dueSince })).status, 404);
+  assert.equal((await change(work, { do: 'later', at, dueSince })).status, 400, 'a time that is over');
+  assert.equal((await change(work, { do: 'later', at: soon, dueSince })).status, 200);
+  assert.deepEqual([(await one()).at, (await one()).dueSince], [soon, null]);
+  assert.equal((await change(work, { do: 'change', text: 'Call the shop', repeat: 'weekly' })).status, 200);
+  assert.deepEqual([(await one()).text, (await one()).repeat, (await one()).at], ['Call the shop', 'weekly', soon]);
+});
+
 test('Vision asking what is due does not keep an unused room open', async t => {
   const { call } = await boot(t, { idleMs: 300 });
   const until = Date.now() + 5000;

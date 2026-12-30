@@ -129,3 +129,91 @@ test('Vision\'s own open reminders are read and never changed', () => {
   assert.deepEqual(visionReminders(dir), []);
   assert.equal(readFileSync(file, 'utf8'), '{oops');
 });
+
+test('later moves only the open one; a repeating one keeps its own time afterwards', () => {
+  const { reminders, tasks } = lists();
+  const { id } = reminders.add({ path: tasks.id, text: 'Write the log', at: at('2026-12-22T08:00'), repeat: 'daily' }, ms('2026-12-21T12:00'));
+  const [due] = reminders.tick(ms('2026-12-22T08:00'));
+  const moved = reminders.later(id, { at: at('2026-12-22T09:05'), dueSince: due.dueSince }, ms('2026-12-22T08:05'));
+  assert.deepEqual([moved.at, moved.dueSince, moved.late], [at('2026-12-22T09:05'), null, false]);
+  assert.deepEqual(reminders.tick(ms('2026-12-22T09:04')), []);
+  const [again] = reminders.tick(ms('2026-12-22T09:05'));
+  assert.equal(again.at, at('2026-12-22T09:05'));
+  assert.deepEqual(reminders.tick(ms('2026-12-22T09:06')), []);
+  assert.equal(reminders.done(id, again.dueSince, ms('2026-12-22T09:10')).at, at('2026-12-23T08:00'));
+  assert.deepEqual(reminders.tick(ms('2026-12-23T08:00')).map(r => r.at), [at('2026-12-23T08:00')]);
+});
+
+test('one moved past its next time is told once, then goes on as before', () => {
+  const { reminders, tasks } = lists();
+  const { id } = reminders.add({ path: tasks.id, text: 'Write the log', at: at('2026-12-22T08:00'), repeat: 'daily' }, ms('2026-12-21T12:00'));
+  const [due] = reminders.tick(ms('2026-12-22T08:00'));
+  reminders.later(id, { at: at('2026-12-23T10:00'), dueSince: due.dueSince }, ms('2026-12-22T08:05'));
+  assert.deepEqual(reminders.tick(ms('2026-12-23T08:00')), []);
+  assert.deepEqual(reminders.tick(ms('2026-12-23T10:00')).map(r => r.at), [at('2026-12-23T10:00')]);
+  // Nobody answers it: its next own time is the 24th at 8.
+  assert.deepEqual(reminders.tick(ms('2026-12-23T23:00')), []);
+  assert.deepEqual(reminders.tick(ms('2026-12-24T08:00')).map(r => r.at), [at('2026-12-24T08:00')]);
+  // Missed for days after a move: once, as the latest of them.
+  reminders.later(id, { at: at('2026-12-24T12:00'), dueSince: reminders.list()[0].dueSince }, ms('2026-12-24T08:01'));
+  assert.deepEqual(reminders.tick(ms('2026-12-27T09:00')).map(r => [r.at, r.late]), [[at('2026-12-27T08:00'), true]]);
+});
+
+test('one that is not due yet can be moved too, also to an earlier time', () => {
+  const { reminders, tasks } = lists();
+  const now = ms('2026-12-21T12:00');
+  const daily = reminders.add({ path: tasks.id, text: 'daily', at: at('2026-12-22T08:00'), repeat: 'daily' }, now);
+  const once = reminders.add({ path: tasks.id, text: 'once', at: at('2026-12-25T08:00') }, now);
+  reminders.later(daily.id, { at: at('2026-12-22T07:00') }, now);
+  reminders.later(once.id, { at: at('2026-12-26T08:00') }, now);
+  const [due] = reminders.tick(ms('2026-12-22T07:00'));
+  assert.equal(due.text, 'daily');
+  assert.deepEqual(reminders.tick(ms('2026-12-22T08:00')), [], 'it stood for the one at 8');
+  assert.equal(reminders.done(daily.id, due.dueSince, ms('2026-12-22T08:01')).at, at('2026-12-23T08:00'));
+  assert.equal(reminders.list().find(r => r.id === once.id).at, at('2026-12-26T08:00'));
+});
+
+test('later is refused for a time that is over and for one that is done, and a second click changes nothing', () => {
+  const { reminders, tasks } = lists();
+  const { id } = reminders.add({ path: tasks.id, text: 'Call back', at: at('2026-12-22T08:00') }, ms('2026-12-21T12:00'));
+  const [due] = reminders.tick(ms('2026-12-22T08:00'));
+  for (const wrong of [at('2026-12-22T08:00'), 'soon', undefined]) assert.throws(() => reminders.later(id, { at: wrong, dueSince: due.dueSince }, ms('2026-12-22T08:05')), { code: 'REMINDER_INVALID' });
+  reminders.later(id, { at: at('2026-12-22T09:05'), dueSince: due.dueSince }, ms('2026-12-22T08:05'));
+  assert.equal(reminders.later(id, { at: at('2026-12-22T09:06'), dueSince: due.dueSince }, ms('2026-12-22T08:06')).at, at('2026-12-22T09:05'));
+  const [second] = reminders.tick(ms('2026-12-22T09:05'));
+  reminders.done(id, second.dueSince, ms('2026-12-22T09:06'));
+  assert.throws(() => reminders.later(id, { at: at('2026-12-23T08:00'), dueSince: null }, ms('2026-12-22T09:07')), { code: 'REMINDER_INVALID', message: /already done/ });
+});
+
+test('one of a path that rests can be moved, and comes when the path is back', () => {
+  const { brain, reminders, tasks } = lists();
+  const { id } = reminders.add({ path: tasks.id, text: 'Call back', at: at('2026-12-22T08:00') }, ms('2026-12-21T12:00'));
+  brain.update(tasks.id, { archived: true });
+  reminders.later(id, { at: at('2026-12-23T08:00') }, ms('2026-12-21T12:00'));
+  assert.deepEqual(reminders.tick(ms('2026-12-23T08:00')), []);
+  brain.update(tasks.id, { archived: false });
+  assert.deepEqual(reminders.tick(ms('2026-12-23T08:01')).map(r => r.id), [id]);
+});
+
+test('a reminder can be changed: its time, its words, how often', () => {
+  const { reminders, tasks } = lists();
+  const now = ms('2026-12-21T12:00');
+  const { id } = reminders.add({ path: tasks.id, text: 'Write the log', at: at('2026-12-22T08:00'), repeat: 'daily', sources: ['work-aaaaaa'] }, now);
+  const [due] = reminders.tick(ms('2026-12-22T08:00'));
+  assert.deepEqual(reminders.change(id, { text: 'Write the log' }, ms('2026-12-22T08:01')).sources, ['work-aaaaaa'], 'the same words stay as private as they were');
+  // New words alone leave it due, and are the owner's own.
+  const words = reminders.change(id, { text: '  Write   the report ' }, ms('2026-12-22T08:01'));
+  assert.deepEqual([words.text, words.dueSince, words.sources], ['Write the report', due.dueSince, []]);
+  const time = reminders.change(id, { at: at('2026-12-23T18:00') }, ms('2026-12-22T08:02'));
+  assert.deepEqual([time.at, time.dueSince, time.repeat], [at('2026-12-23T18:00'), null, 'daily']);
+  const [next] = reminders.tick(ms('2026-12-23T18:00'));
+  assert.equal(reminders.done(id, next.dueSince, ms('2026-12-23T18:01')).at, at('2026-12-24T18:00'), 'the new time is its rhythm from now on');
+  // 26 December 2026 is a Saturday.
+  assert.equal(reminders.change(id, { at: at('2026-12-26T08:00'), repeat: 'weekdays' }, now).at, at('2026-12-28T08:00'));
+  const before = reminders.list()[0];
+  for (const wrong of [{ at: at('2026-12-20T08:00') }, { text: ' ' }, { text: 'x'.repeat(301) }, { repeat: 'yearly' }, {}]) assert.throws(() => reminders.change(id, wrong, now), { code: 'REMINDER_INVALID' });
+  assert.deepEqual(reminders.list()[0], before);
+  reminders.change(id, { repeat: 'once' }, now);
+  reminders.done(id, null, now);
+  assert.throws(() => reminders.change(id, { text: 'x' }, now), { code: 'REMINDER_INVALID', message: /already done/ });
+});

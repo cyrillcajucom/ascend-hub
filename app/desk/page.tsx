@@ -27,6 +27,7 @@ function useDesk() {
   const [desk, setDesk] = useState<Desk | null>(null);
   const [open, setOpen] = useState<OpenPath | null>(null);
   const [offline, setOffline] = useState<string | null>(null);
+  const [moved, setMoved] = useState(false); // the brain is in Ascend House now
   const [asked, setAsked] = useState(0);
   const hash = useSyncExternalStore(onHash, () => window.location.hash.slice(1), () => "");
   const current = desk?.paths.find(p => p.id === hash) ?? null;
@@ -41,7 +42,7 @@ function useDesk() {
       const [all, one] = await Promise.all([fetch(API, { cache: "no-store" }), id ? fetch(`${API}/paths/${id}`, { cache: "no-store" }) : null]);
       if (!all.ok) {
         const reason = await offlineReason(all);
-        if (live) setOffline(reason);
+        if (live) { setOffline(reason); setMoved(all.status === 409); }
         return false;
       }
       const next = await all.json() as Desk;
@@ -97,13 +98,13 @@ function useDesk() {
     return { error: null };
   }, [post]);
 
-  return { desk, open: open?.path.id === id ? open : null, offline, current, id, send, create, change, saveNotes };
+  return { desk, open: open?.path.id === id ? open : null, offline, moved, current, id, send, create, change, saveNotes };
 }
 
 const NO_UPLOADS: Upload[] = [];
 
 export default function DeskPage() {
-  const { desk, open, offline, current, id, send, create, change, saveNotes } = useDesk();
+  const { desk, open, offline, moved, current, id, send, create, change, saveNotes } = useDesk();
   const theme = useSyncExternalStore(themePref.subscribe, themePref.get, () => "wood" as const);
   // Kept here, so another path, the map or a restart of the room never costs unsent text.
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -142,7 +143,7 @@ export default function DeskPage() {
             </div>
           )}
         </header>
-        {offline ? <RoomOffline reason={offline} />
+        {offline && moved ? <div className="agent-room-offline" role="status"><p>{offline}</p></div> : offline ? <RoomOffline reason={offline} />
           : !desk ? <p className="desk-hint">Opening the Desk…</p>
           : !open ? <p className="desk-hint">Opening {title}…</p>
           : showMap ? <PathMap paths={desk.paths} currentId={id} onOpen={openPath} />

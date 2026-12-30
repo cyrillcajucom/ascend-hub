@@ -218,7 +218,7 @@ function readSession(dataDir, id) {
 const STATUS_FOR = { SKILL_SCAN: 409, FOLDER_HELD: 409, SKILL_EXISTS: 409, BODY_TOO_LARGE: 413, PROJECT_EXISTS: 409, SKILL_PICK: 409, SKILL_FETCH_FAILED: 502, GITHUB_FAILED: 502, REVIEW_POSTED: 409, WHY_NOT_NOW: 409, NOTHING_WENT_WRONG: 409, CASE_GONE: 409,
   PATH_UNKNOWN: 404, FILE_UNKNOWN: 404, ACTION_UNKNOWN: 404, PATH_ARCHIVED: 409, PATH_BUSY: 409, NOTES_CHANGED: 409, PATH_NOT_ARCHIVED: 409, PATH_HAS_CHILDREN: 409, NOTE_GONE: 409, NOTHING_TO_RETRY: 409, QUESTION_CLOSED: 409, ACTION_CLOSED: 409,
   PROJECT_UNKNOWN: 404, ITEM_UNKNOWN: 404, PAGE_NOT_EMPTY: 409, DESCRIBE_BUSY: 409,
-  TASK_UNKNOWN: 404, REMINDER_UNKNOWN: 404, ENTRY_UNKNOWN: 404, PATH_FIXED: 409, TRACKER_UNAVAILABLE: 409, TASKS_UNREADABLE: 409, REMINDERS_UNREADABLE: 409 };
+  TASK_UNKNOWN: 404, REMINDER_UNKNOWN: 404, ENTRY_UNKNOWN: 404, PATH_FIXED: 409, VAULT_GONE: 409, TRACKER_UNAVAILABLE: 409, TASKS_UNREADABLE: 409, REMINDERS_UNREADABLE: 409 };
 
 // ASCEND_ROOM_IDLE_MS: how long the room waits without requests before it exits; 0 never exits.
 export function idleFromEnv(env) {
@@ -226,7 +226,7 @@ export function idleFromEnv(env) {
   return env.ASCEND_ROOM_IDLE_MS !== undefined && Number.isFinite(value) && value >= 0 ? value : 30 * 60_000;
 }
 
-export async function startRoomServer({ dataDir, settings, runTurn: runCli = realRunTurn, probe, check = freeCheck, fetchImpl = globalThis.fetch, port = 5181, idleMs = 30 * 60_000, probeTtlMs = PROBE_TTL_MS, queueMs = 15_000, wayMs = 60_000, tickMs = 15_000, replyMs = 10_000, now = Date.now, token = randomBytes(32).toString('hex') }) {
+export async function startRoomServer({ dataDir, settings, runTurn: runCli = realRunTurn, probe, check = freeCheck, fetchImpl = globalThis.fetch, port = 5181, idleMs = 30 * 60_000, probeTtlMs = PROBE_TTL_MS, queueMs = 15_000, wayMs = 60_000, tickMs = 15_000, replyMs = 10_000, now = Date.now, onDue = () => {}, token = randomBytes(32).toString('hex') }) {
   // When each AI last answered anything. A failed turn ends the proof, so the next check asks for real.
   const provedFile = join(dataDir, 'ready.json');
   let proved = {};
@@ -381,7 +381,12 @@ export async function startRoomServer({ dataDir, settings, runTurn: runCli = rea
     }
   };
   const tick = () => {
-    attempt('Reminders', () => { for (const r of reminders.tick(now())) phonePush(settings.notify, `Reminder: ${r.text}`, fetchImpl); });
+    if (brain.elsewhere) return;
+    attempt('Reminders', () => {
+      const due = reminders.tick(now());
+      for (const r of due) phonePush(settings.notify, `Reminder: ${r.text}`, fetchImpl);
+      if (due.length) onDue(due);
+    });
     attempt('Briefs', () => {
       const kind = briefs.due(now());
       if (!kind || desk.thinking(EXECUTIVE)) return;
@@ -389,8 +394,15 @@ export async function startRoomServer({ dataDir, settings, runTurn: runCli = rea
       desk.brief(kind, briefs.facts(kind, now()));
     });
   };
-  const dueReminders = () => { try { return reminders.due(); } catch { return []; } };
-  const awaited = () => { try { return reminders.list().some(r => !r.doneAt) || Object.values(briefs.times()).some(Boolean); } catch { return false; } };
+  const dueReminders = () => { try { return brain.elsewhere ? [] : reminders.due(); } catch { return []; } };
+  // Also when the house has them: Vision asks this room what is due.
+  const awaited = () => { try { return reminders.list().some(r => !r.doneAt) || (!brain.elsewhere && Object.values(briefs.times()).some(Boolean)); } catch { return false; } };
+  // When the clock has something to do next, in ms, or null.
+  const nextDue = () => {
+    if (brain.elsewhere) return null;
+    const times = [reminders, briefs].flatMap(list => { try { return list.next(now()) ?? []; } catch { return []; } });
+    return times.length ? Math.min(...times) : null;
+  };
   // gh can be slow to answer the first time, so a token once found is kept; until then each fetch asks again.
   let ghAuth = null;
   const githubToken = () => (ghAuth ??= ghToken(settings.gh));
@@ -414,6 +426,11 @@ export async function startRoomServer({ dataDir, settings, runTurn: runCli = rea
     try {
       const route = `${req.method} ${new URL(req.url, 'http://room').pathname}`;
       const body = req.method === 'POST' ? await readBody(req, TAKES_FILES.test(route) ? MAX_START_BODY : MAX_BODY) : null;
+      const place = new URL(req.url, 'http://room').pathname;
+      if (/^\/desk(?:\/|$)/.test(place) && place !== '/desk/due' && brain.elsewhere) {
+        const message = settings.house ? 'Your brain is still in Ascend Hub.' : 'Your brain is in the house now. Open Ascend House.';
+        return send(409, { error: 'BRAIN_ELSEWHERE', message, reason: message });
+      }
       const answer = deskRoute({ brain, desk, settings, tasks, reminders, trackers, briefs, agentRoom: room.now(), quota, now: now() }, req.method, new URL(req.url, 'http://room').pathname, body);
       if (answer?.file) return sendBytes(answer.file.bytes, answer.file.type, answer.file.name, true, { 'x-content-type-options': 'nosniff' });
       if (answer) return send(answer.status, answer.body);
@@ -686,7 +703,7 @@ export async function startRoomServer({ dataDir, settings, runTurn: runCli = rea
   const idleTimer = idleMs > 0 ? setInterval(() => { if (!busy() && !desk.busy && !queue.waiting && Date.now() - lastRequest > idleMs && !awaited()) void close(); }, Math.min(idleMs, 60_000)) : null;
   idleTimer?.unref();
 
-  return { port: actualPort, token, close, getSession: () => session, pollReplies: () => replies?.poll() };
+  return { port: actualPort, token, close, nextDue, getSession: () => session, pollReplies: () => replies?.poll() };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

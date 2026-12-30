@@ -76,7 +76,7 @@ export class Trackers {
         const has = db.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name);
         return columns.every(c => has.includes(c));
       }));
-      return fits ? null : 'Vision\'s food diary has a format Hub does not know, so Hub leaves it alone.';
+      return fits ? null : 'Vision\'s food diary has a format this app does not know, so it is left alone.';
     } catch (error) {
       return `Vision's food diary cannot be opened (${error.message}).`;
     }

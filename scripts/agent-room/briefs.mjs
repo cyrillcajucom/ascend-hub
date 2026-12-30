@@ -74,6 +74,14 @@ export class Briefs {
     return ['evening', 'morning'].find(kind => times[kind] && sent[kind] !== dayOf(now) && late(kind) >= 0 && late(kind) <= WINDOW_MS) ?? null;
   }
 
+  // When the next one comes, in ms, or null. A time that is over but still within its window counts as now.
+  next(now) {
+    const { times, sent } = this.read();
+    const on = (kind, days) => { const d = new Date(now); d.setDate(d.getDate() + days); const [h, m] = times[kind].split(':'); return d.setHours(h, m, 0, 0); };
+    const all = ['morning', 'evening'].filter(kind => times[kind]).map(kind => (sent[kind] !== dayOf(now) && now - on(kind, 0) <= WINDOW_MS ? on(kind, 0) : on(kind, 1)));
+    return all.length ? Math.min(...all) : null;
+  }
+
   sent(kind, now) {
     this.write({ sent: { ...this.read().sent, [kind]: dayOf(now) } });
   }
