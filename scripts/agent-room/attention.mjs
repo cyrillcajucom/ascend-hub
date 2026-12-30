@@ -46,7 +46,7 @@ export function attention(state, transcript = []) {
     const { pick, reason, pending } = task.raced;
     const rest = names(pending.attempts.map(a => a.agent).filter(a => a !== pick));
     const why = reason ? `: ${reason.replace(/\.$/, '')}.` : '.';
-    const summary = `Task ${task.id}, ${task.title}, was raced. The judge picked ${AGENT_NAMES[pick]}'s attempt${why} ${rest} also passed. Approve keeps the judge's pick; pick another on the Hub page.`;
+    const summary = `Task ${task.id}, ${task.title}, was raced. The judge picked ${AGENT_NAMES[pick]}'s attempt${why} ${rest} also passed. Approve keeps the judge's pick, or pick another one yourself.`;
     return { kind: 'gate', gate, summary, options: [], decisions: ['approve'] };
   }
   const text = (closingSummary(state, transcript) ?? 'The work is finished.').replace(/\s+/g, ' ').trim();

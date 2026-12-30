@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { AGENT_NAMES, buildPrompt } from '../../scripts/agent-room/prompts.mjs';
 import { RoomSession } from '../../scripts/agent-room/session.mjs';
 import { defaultTask } from '../../scripts/agent-room/tray.mjs';
 import { canStart, decideWay, rolesForWay, wayByRule } from '../../scripts/agent-room/way.mjs';
@@ -62,6 +63,8 @@ test('what can start with the AIs that are there', () => {
   assert.equal(code({ task: 't' }, 'ready', 'checking', 'ready'), 'STILL_CHECKING');
   assert.equal(code({ mode: 'debate' }, 'ready', 'offline', 'offline'), 'DEBATE_NEEDS_TWO');
   assert.equal(code({ mode: 'debate' }, 'ready', 'offline', 'ready'), 'ok');
+  assert.equal(code({ mode: 'debate', agents: ['codex', 'claude'] }, 'ready', 'offline', 'ready'), 'DEBATE_NEEDS_TWO', 'only those the owner chose count');
+  assert.equal(code({ mode: 'debate', agents: ['codex', 'agy'] }, 'ready', 'offline', 'ready'), 'ok');
   const roles = { orchestrator: 'codex', coders: ['claude'], reviewer: null };
   assert.equal(code({ roles }, 'ready', 'offline', 'ready'), 'ROLE_NOT_READY');
   assert.match(canStart({ roles }, states('ready', 'offline', 'ready')).message, /Claude/);
@@ -114,6 +117,29 @@ test('a debate with two AIs names two, and a missing judge is replaced', async (
   assert.deepEqual(calls.map(c => `${c.agent}:${c.stage}`), ['claude:opening', 'agy:opening', 'claude:critique', 'agy:critique', 'agy:verdict']);
   assert.match(calls[0].prompt, /between two AI agents\./);
   assert.match(calls[2].prompt, /Critique the other answer:/);
+});
+
+test('the owner chooses who takes part in a debate', async () => {
+  const { calls, folder, start } = room(({ agent, stage }) => ({ text: `${agent} ${stage}` }), ['codex', 'claude', 'agy']);
+  const session = start({ mode: 'debate', question: 'q', folder, agents: ['agy', 'claude'], judge: 'codex' });
+  assert.deepEqual([session.state.agents, session.state.judge], [['claude', 'agy'], 'codex'], 'one that only judges gives no answer');
+  assert.equal(session.transcript.some(m => /not available/.test(m.text)), false, 'nobody is missing');
+  await session.kick();
+  assert.deepEqual(calls.map(c => `${c.agent}:${c.stage}`), ['claude:opening', 'agy:opening', 'claude:critique', 'agy:critique', 'codex:verdict']);
+  for (const agents of [['agy'], ['agy', 'agy'], ['agy', 'gpt'], 'agy', []]) assert.throws(() => start({ mode: 'debate', question: 'q', folder, agents }), { code: 'DEBATERS_INVALID' }, JSON.stringify(agents));
+});
+
+test('a program around the room can give an AI another name, and no sentence keeps the old one', () => {
+  const { agy } = AGENT_NAMES;
+  AGENT_NAMES.agy = 'Gemini';
+  try {
+    const none = canStart({ task: 't' }, states('offline', 'offline', 'offline')).message;
+    assert.equal(none, 'No AI is ready. Sign in to at least one of Codex, Claude and Gemini.');
+    const prompt = buildPrompt({ stage: 'plan', agent: 'codex', roles: { orchestrator: 'codex', coders: ['agy'], reviewer: null }, task: 't', transcript: [], extra: { connectors: [{ id: 'x', name: 'X' }] } });
+    assert.match(prompt, /Gemini does not/);
+    assert.doesNotMatch(prompt, /Antigravity/);
+    assert.doesNotMatch(canStart({ task: 't' }, states('ready', 'checking', 'ready')).message, /Hub/);
+  } finally { AGENT_NAMES.agy = agy; }
 });
 
 test('the tray understands the same words', () => {

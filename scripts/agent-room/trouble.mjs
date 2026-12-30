@@ -55,7 +55,7 @@ export function firstTrouble(state, taskId) {
 const PLAIN_PAUSES = ['rate-limit', 'question', 'strays', 'minutes', 'turns', 'nothing-ready', 'rewind'];
 const SHOWN_AT = ['gate-result', 'done', 'rejected', 'stopped'];
 const SAID = {
-  turn: 'the turn failed', timeout: 'the turn took too long', guard: 'it ran a command the room does not allow', limit: 'it waits for a limit', room: 'Hub had an error',
+  turn: 'the turn failed', timeout: 'the turn took too long', guard: 'it ran a command the room does not allow', limit: 'it waits for a limit', room: 'the room had an error',
   strays: 'it changed files outside its part', empty: 'it changed nothing', checks: 'the checks failed', look: 'the second look found a problem',
   conflict: 'its changes conflict with other work', review: 'the review found a problem', baseline: 'the checks fail before any change', skipped: 'it was skipped',
 };

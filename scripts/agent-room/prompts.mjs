@@ -399,7 +399,7 @@ export function buildPrompt({ stage, agent, roles, task, planText = '', transcri
     cap(task, 4000),
     extra.attached ?? '',
     extra.repos?.length ? `\nREPOSITORIES in this session (id: folder; the first is the main one, where the room keeps its own files):\n${extra.repos.map(r => `- ${r.id}: ${r.dir}`).join('\n')}` : '',
-    extra.connectors?.length ? `\nMCP CONNECTORS for this session (Claude and Codex have their tools; Antigravity does not): ${extra.connectors.map(c => `${c.name} (${c.id})${c.description ? `: ${c.description}` : ''}`).join('; ')}` : '',
+    extra.connectors?.length ? `\nMCP CONNECTORS for this session (Claude and Codex have their tools; ${AGENT_NAMES.agy} does not): ${extra.connectors.map(c => `${c.name} (${c.id})${c.description ? `: ${c.description}` : ''}`).join('; ')}` : '',
     extra.ownerNotes?.length ? `\nOWNER NOTES, added while the session runs (newest last). Follow them:\n${extra.ownerNotes.map(n => `- ${cap(n.text, 1000)}`).join('\n')}` : '',
     planText ? `\nPLAN.md:\n${cap(planText, 6000)}` : '',
     extra.diff && (stage === 'opening' || stage === 'critique') ? `\nPULL REQUEST DIFF:\n${cap(extra.diff, 12_000)}` : '',

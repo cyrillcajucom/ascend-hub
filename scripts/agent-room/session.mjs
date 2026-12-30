@@ -7,7 +7,7 @@ import { conversationId, errorText, RATE_LIMITED, shellCommands, skillReads, sub
 import { dangerousCommand } from './guard.mjs';
 import { AGENT_IDS, extractJsonBlock, isReady, readPick, samePick, validateJudge, validatePlan, validateProgress, validateReassign, validateRoles, validateVerdict } from './parse.mjs';
 import { PROJECT_NAME, freeName, resolveDebateFolder, resolveProjectDir, resolveRepo, roomError } from './paths.mjs';
-import { branchDiff, commitAll, commitDiff, commitOnly, putBack, untracked, createProject, patchOf, createWorktree, suggestCheck, deleteBranch, excludeFromGit, fastForward, finishWorktree, githubItem, headCommit, lastCommitDiff, linkDependencies, openPullRequest, postPrReview, producedFiles, renderPlan, resetTo, rollback, rootCommit, runCheck, workingDiff, coveragePercent, trackedFiles, treeAt } from './project.mjs';
+import { branchDiff, checkMerge, commitAll, commitDiff, commitOnly, putBack, untracked, createProject, patchOf, createWorktree, suggestCheck, deleteBranch, excludeFromGit, fastForward, finishWorktree, githubItem, headCommit, lastCommitDiff, linkDependencies, openPullRequest, postPrReview, producedFiles, renderPlan, resetTo, rollback, rootCommit, runCheck, workingDiff, coveragePercent, trackedFiles, treeAt } from './project.mjs';
 import { projectName } from './project-name.mjs';
 import { AGENT_NAMES, buildPrompt, withNames } from './prompts.mjs';
 import { attention, GATES, names } from './attention.mjs';
@@ -263,12 +263,15 @@ export class RoomSession {
 
   // A debate only reads projectDir (an allowlisted repo); it never creates, commits or rolls back anything there.
   // pr: review a GitHub pull request of the folder's repo; its diff is saved with the session and shown to every agent.
-  static createDebate({ dataDir, settings, runTurn, agents = AGENT_IDS }, { question, folder, judge = 'codex', subagents: choice, pr: prRef }) {
+  static createDebate({ dataDir, settings, runTurn, agents: ready = AGENT_IDS }, { question, folder, judge = 'codex', subagents: choice, pr: prRef, agents: wanted }) {
     const subagents = subagentChoice(choice);
     const ownQuestion = question ?? '';
     if (typeof ownQuestion !== 'string' || (!ownQuestion.trim() && !given(prRef)) || ownQuestion.length > 4000) throw roomError('QUESTION_INVALID');
     if (!AGENT_IDS.includes(judge)) throw roomError('JUDGE_INVALID');
-    const chosen = agents.includes(judge) ? judge : agents[0];
+    // wanted: only these give an answer; the judge may be another one. Without it everyone who is ready takes part.
+    if (wanted !== undefined && !(Array.isArray(wanted) && wanted.length > 1 && new Set(wanted).size === wanted.length && wanted.every(id => AGENT_IDS.includes(id)))) throw roomError('DEBATERS_INVALID');
+    const agents = wanted ? ready.filter(id => wanted.includes(id)) : ready;
+    const chosen = ready.includes(judge) ? judge : agents[0];
     const projectDir = resolveDebateFolder(folder, settings);
     const pr = given(prRef) ? githubItem(projectDir, 'pr', prRef, settings.gh) : null;
     const id = `${Date.now()}-${randomBytes(3).toString('hex')}`;
@@ -286,7 +289,7 @@ export class RoomSession {
     session.save();
     if (pr) writeFileSync(join(session.dir, 'pr.diff'), pr.diff, 'utf8');
     session.say('room', `Debate started in ${projectDir}. Judge: ${AGENT_NAMES[chosen]}.`);
-    session.sayMissing();
+    session.sayMissing(wanted);
     return session;
   }
 
@@ -635,8 +638,8 @@ export class RoomSession {
 
   others(agent) { return this.agents.filter(id => id !== agent); }
 
-  sayMissing() {
-    const missing = AGENT_IDS.filter(id => !this.agents.includes(id));
+  sayMissing(wanted = AGENT_IDS) {
+    const missing = wanted.filter(id => !this.agents.includes(id));
     if (missing.length) this.say('room', `${names(missing)} ${missing.length > 1 ? 'are' : 'is'} not available. ${names(this.agents)} ${this.agents.length > 1 ? 'work' : 'works'} without ${missing.length > 1 ? 'them' : 'it'}.`);
   }
 
@@ -1563,16 +1566,31 @@ export class RoomSession {
       // "pr" pushes to a remote, so Hub offers it behind a confirmation and voice gates never do (see attention.mjs).
       if (!['merge', 'pr', 'accept', 'reject'].includes(decision)) throw roomError('DECISION_INVALID');
       const { dir, branch, baseBranch } = state.repo;
+      const extras = (state.extraRepos ?? []).filter(e => !e.finished);
+      // All of them can take the work, or none gets it.
+      if (decision === 'merge') {
+        for (const r of [...extras, { ...state.repo, id: basename(dir) }]) {
+          try { checkMerge(r.dir, r.branch, r.baseBranch); } catch (error) {
+            throw state.extraRepos?.length ? roomError(error.code, `${r.id}: ${error.message.replace(`${error.code}: `, '')}`) : error;
+          }
+        }
+      }
+      const finish = (...args) => {
+        try { finishWorktree(...args, decision === 'merge' || decision === 'reject' ? decision : 'keep'); } catch (error) {
+          if (error.code !== 'FOLDER_HELD') throw error;
+          (state.held ??= []).push({ repo: args[0], dir: args[1] });
+          this.say('room', `A program still uses the folder ${args[1]}. The room removes it at its next start.`);
+        }
+      };
       // Several repos: the same decision for each extra repo first; one that is finished is skipped if the gate is
       // answered again after a later repo refused (a merge conflict, a failed push).
-      for (const extra of state.extraRepos ?? []) {
-        if (extra.finished) continue;
+      for (const extra of extras) {
         if (decision === 'pr') {
           extra.prUrl = openPullRequest(extra.dir, extra.branch, extra.baseBranch, {
             title: state.task.split('\n')[0].slice(0, 72), body: `Part of a session that also changed ${basename(dir)}.\n\n${state.task}`, gh: this.settings.gh,
           });
         }
-        finishWorktree(extra.dir, extra.worktree, extra.branch, extra.baseBranch, decision === 'merge' || decision === 'reject' ? decision : 'keep');
+        finish(extra.dir, extra.worktree, extra.branch, extra.baseBranch);
         extra.finished = decision;
         this.say('room', decision === 'merge' ? `Merged ${extra.branch} into ${extra.baseBranch} in ${extra.id}.`
           : decision === 'pr' ? `Opened a pull request in ${extra.id}: ${extra.prUrl}`
@@ -1586,7 +1604,7 @@ export class RoomSession {
         });
       }
       // A refused merge or pull request throws before the stage changes, so the gate stays open.
-      finishWorktree(dir, state.projectDir, branch, baseBranch, decision === 'merge' || decision === 'reject' ? decision : 'keep');
+      finish(dir, state.projectDir, branch, baseBranch);
       state.stage = decision === 'reject' ? 'rejected' : 'done';
       this.keepNotes(decision, memory);
       this.say('room', decision === 'merge' ? `Owner merged ${branch} into ${baseBranch}.`

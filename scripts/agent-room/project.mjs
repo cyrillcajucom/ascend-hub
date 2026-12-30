@@ -448,11 +448,21 @@ export function postPrReview(repo, number, bodyFile, settings) {
   gh(repo, ['pr', 'review', String(number), '--comment', '--body-file', bodyFile], settings);
 }
 
+// Throws when the owner's checkout cannot take the branch, before anything in it changes.
+export function checkMerge(repo, branch, baseBranch) {
+  const current = git(repo, ['rev-parse', '--abbrev-ref', 'HEAD']).trim();
+  if (current !== baseBranch) throw roomError('MERGE_REFUSED', `The repo is on ${current}, not ${baseBranch}. Switch back or keep the branch.`);
+  if (Number(git(repo, ['rev-list', '--count', `${branch}..${baseBranch}`]))) throw roomError('MERGE_REFUSED', `${baseBranch} cannot fast-forward to ${branch}: it has newer commits.`);
+  const own = new Set(changedFiles(repo, 'HEAD'));
+  const both = git(repo, ['diff', '--name-only', '--no-renames', '-z', baseBranch, branch, '--']).split('\0').filter(path => own.has(path));
+  if (both.length) throw roomError('MERGE_REFUSED', `${baseBranch} cannot fast-forward to ${branch}: your own changes to ${both.join(', ')} would be overwritten by merge.`);
+}
+
 // merge: fast-forward the base branch only if the owner's checkout still sits on it; keep: leave the branch; reject: delete it.
+// FOLDER_HELD: all of that is done, only the folder is still there.
 export function finishWorktree(repo, dir, branch, baseBranch, decision) {
   if (decision === 'merge') {
-    const current = git(repo, ['rev-parse', '--abbrev-ref', 'HEAD']).trim();
-    if (current !== baseBranch) throw roomError('MERGE_REFUSED', `The repo is on ${current}, not ${baseBranch}. Switch back or keep the branch.`);
+    checkMerge(repo, branch, baseBranch);
     try {
       git(repo, ['merge', '--ff-only', '-q', branch]);
     } catch (error) {
@@ -478,7 +488,7 @@ export function finishWorktree(repo, dir, branch, baseBranch, decision) {
   }
   git(repo, ['worktree', 'prune']);
   if (decision === 'reject' && git(repo, ['branch', '--list', branch]).trim()) git(repo, ['branch', '-D', branch]);
-  if (held) throw held;
+  if (held) throw roomError('FOLDER_HELD', `A program still uses the folder ${dir}. Close it and try again.`);
 }
 
 export function renderPlan(tasks) {

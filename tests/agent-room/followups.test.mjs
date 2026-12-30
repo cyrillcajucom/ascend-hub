@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -66,6 +66,50 @@ test('a pull request that cannot be opened keeps the gate open', async () => {
   assert.throws(() => session.gate({ gate: 'result', decision: 'pr' }), /PR_FAILED.*origin/);
   assert.equal(session.state.stage, 'gate-result');
   assert.ok(existsSync(session.state.projectDir));
+});
+
+// Windows does not remove the folder of a program that still runs, for example a development server.
+test('a program that still runs in the copy does not undo a merge: the folder goes at the next start', { skip: process.platform !== 'win32' }, async () => {
+  const ctx = setup();
+  const session = await toResult(ctx);
+  const stopped = RoomSession.create(ctx.opts, { project: 'left', task: 't', roles: ROLES, repo: ctx.repo });
+  await stopped.stop();
+  writeFileSync(join(stopped.state.projectDir, 'app.js'), 'by hand\n');
+  const { projectDir } = session.state;
+  const programs = await Promise.all([projectDir, stopped.state.projectDir].map(async cwd => {
+    const program = spawn(process.execPath, ['-e', 'console.log(1); setInterval(() => {}, 1000)'], { cwd });
+    await new Promise(resolve => { program.stdout.once('data', resolve); });
+    return program;
+  }));
+  const { startRoomServer } = await import('../../scripts/agent-room/server.mjs');
+  const start = () => startRoomServer({ ...ctx.opts, probe: async () => ({ state: 'ready' }), port: 0 });
+  const save = room => fetch(`http://127.0.0.1:${room.port}/worktrees/clean`, { method: 'POST', headers: { authorization: `Bearer ${room.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ id: stopped.state.id, how: 'save' }) });
+  try {
+    await session.gate({ gate: 'result', decision: 'merge' });
+    assert.equal(session.state.stage, 'done');
+    assert.equal(readFileSync(join(ctx.repo, 'app.js'), 'utf8').replace('\r', ''), 'good\n');
+    assert.ok(existsSync(projectDir));
+    assert.ok(session.transcript.some(m => m.from === 'room' && /still uses the folder/.test(m.text)));
+    // A leftover folder: the work is saved, and the folder can be cleared later.
+    const room = await start();
+    const refused = await save(room);
+    assert.deepEqual([refused.status, (await refused.json()).error], [409, 'FOLDER_HELD']);
+    await room.close();
+  } finally {
+    for (const program of programs) {
+      program.kill();
+      await new Promise(resolve => { program.once('exit', resolve); });
+    }
+  }
+  const room = await start();
+  try {
+    assert.equal(existsSync(projectDir), false);
+    assert.equal((await save(room)).status, 200);
+    assert.equal(existsSync(stopped.state.projectDir), false);
+    assert.equal(git(ctx.repo, 'show', `${stopped.state.repo.branch}:app.js`).stdout, 'by hand\n');
+  } finally {
+    await room.close();
+  }
 });
 
 test('one leftover folder at a time: what is not saved is told, and it is saved on the branch or thrown away', async () => {

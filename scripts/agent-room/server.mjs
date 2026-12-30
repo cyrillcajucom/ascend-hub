@@ -110,10 +110,22 @@ function cleanOne(dataDir, { id, how }) {
   const found = leftoverWorktrees(dataDir).filter(w => w.id === id);
   if (!found.length || !['save', 'drop'].includes(how)) throw roomError('WORKTREE_UNKNOWN', 'This folder is not there any more.');
   for (const f of foldersOf(readJson(join(dataDir, 'sessions', id, 'state.json')))) {
-    if (how === 'save') commitAll(f.dir, `Kept from a stopped session: ${found[0].title}`);
+    // A folder that a program held the last time is no checkout any more: its work was saved then.
+    if (how === 'save' && existsSync(join(f.dir, '.git'))) commitAll(f.dir, `Kept from a stopped session: ${found[0].title}`);
     finishWorktree(f.repo, f.dir, f.branch, null, how === 'save' ? 'keep' : 'reject');
   }
   return found;
+}
+
+// Folders of finished sessions that a program still held then (see gate in session.mjs).
+function clearHeld(dataDir) {
+  for (const id of sessionIds(join(dataDir, 'sessions'))) {
+    const file = join(dataDir, 'sessions', id, 'state.json');
+    const state = readJson(file);
+    if (!state?.held?.length) continue;
+    state.held = state.held.filter(h => { try { finishWorktree(h.repo, h.dir, null, null, 'keep'); return false; } catch { return true; } });
+    writeJsonAtomic(file, state);
+  }
 }
 
 const SESSION_ID = /^\d+-[0-9a-f]{6}$/;
@@ -203,7 +215,7 @@ function readSession(dataDir, id) {
   return { ...shown({ ...state, plan }, dataDir), active: null, attention: null, transcript: readJsonLines(join(dir, 'transcript.jsonl')).slice(-200) };
 }
 
-const STATUS_FOR = { SKILL_SCAN: 409, SKILL_EXISTS: 409, BODY_TOO_LARGE: 413, PROJECT_EXISTS: 409, SKILL_PICK: 409, SKILL_FETCH_FAILED: 502, GITHUB_FAILED: 502, REVIEW_POSTED: 409, WHY_NOT_NOW: 409, NOTHING_WENT_WRONG: 409, CASE_GONE: 409,
+const STATUS_FOR = { SKILL_SCAN: 409, FOLDER_HELD: 409, SKILL_EXISTS: 409, BODY_TOO_LARGE: 413, PROJECT_EXISTS: 409, SKILL_PICK: 409, SKILL_FETCH_FAILED: 502, GITHUB_FAILED: 502, REVIEW_POSTED: 409, WHY_NOT_NOW: 409, NOTHING_WENT_WRONG: 409, CASE_GONE: 409,
   PATH_UNKNOWN: 404, FILE_UNKNOWN: 404, ACTION_UNKNOWN: 404, PATH_ARCHIVED: 409, PATH_BUSY: 409, NOTES_CHANGED: 409, PATH_NOT_ARCHIVED: 409, PATH_HAS_CHILDREN: 409, NOTE_GONE: 409, NOTHING_TO_RETRY: 409, QUESTION_CLOSED: 409, ACTION_CLOSED: 409,
   PROJECT_UNKNOWN: 404, ITEM_UNKNOWN: 404, PAGE_NOT_EMPTY: 409, DESCRIBE_BUSY: 409,
   TASK_UNKNOWN: 404, REMINDER_UNKNOWN: 404, ENTRY_UNKNOWN: 404, PATH_FIXED: 409, TRACKER_UNAVAILABLE: 409, TASKS_UNREADABLE: 409, REMINDERS_UNREADABLE: 409 };
@@ -535,7 +547,7 @@ export async function startRoomServer({ dataDir, settings, runTurn: runCli = rea
         const view = session?.state.id === past[1] ? session.view() : readSession(dataDir, past[1]);
         return view ? send(200, { session: view }) : send(404, { error: 'NO_SESSION' });
       }
-      const wrong = req.method === 'POST' && /^\/sessions\/([^/]+)\/(why|case)$/.exec(new URL(req.url, 'http://room').pathname);
+      const wrong = req.method === 'POST' && /^\/sessions\/([^/]+)\/(why|case|post-review)$/.exec(new URL(req.url, 'http://room').pathname);
       if (wrong) {
         const [, id, what] = wrong;
         if (!SESSION_ID.test(id)) throw roomError('SESSION_ID_INVALID');
@@ -543,6 +555,11 @@ export async function startRoomServer({ dataDir, settings, runTurn: runCli = rea
         const dir = join(dataDir, 'sessions', id);
         const state = live?.state ?? readJson(join(dir, 'state.json'));
         if (!state) return send(404, { error: 'NO_SESSION' });
+        if (what === 'post-review') {
+          if (!live && !TERMINAL.has(state.stage)) throw roomError('REVIEW_NOT_READY');
+          (live ?? RoomSession.load({ settings, runTurn }, dir)).postReview();
+          return send(200, { ok: true });
+        }
         if (what === 'case') return send(201, { case: keepCase({ dataDir, dir, state }) });
         if (live) live.setWhy(body?.text);
         else writeJsonAtomic(join(dir, 'state.json'), Object.assign(state, { why: cleanWhy(state.stage, body?.text) }));
@@ -644,6 +661,7 @@ export async function startRoomServer({ dataDir, settings, runTurn: runCli = rea
     notify: settings.notify, fetchImpl, everyMs: replyMs,
     onReply: reply => phonePush(settings.notify, (session?.phoneAnswer(reply) ?? { text: 'No session is open.' }).text, fetchImpl),
   });
+  clearHeld(dataDir);
   session = watch(restoreSession(dataDir, settings, runTurn));
   session?.kick();
   const actualPort = server.address().port;

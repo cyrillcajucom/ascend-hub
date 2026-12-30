@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { buildInvocation } from '../../scripts/agent-room/agents.mjs';
 import { validatePlan } from '../../scripts/agent-room/parse.mjs';
+import { finishWorktree } from '../../scripts/agent-room/project.mjs';
 import { RoomSession } from '../../scripts/agent-room/session.mjs';
 import { fakeRunTurn, json, tempRoom, testSettings } from './helpers.mjs';
 
@@ -101,13 +102,22 @@ test('merging at the result gate merges every repo, and a refused merge leaves t
   const session = RoomSession.create(opts, { project: 'both', task: 't', roles: ROLES, repo: api, extraRepos: [web] });
   await session.kick();
   await session.gate({ gate: 'plan', decision: 'approve' });
-  // The main repo's checkout is on another branch meanwhile, so its merge is refused after web merged.
+  // Whatever stands in the way in the main repo is seen before web is merged: all of them or none.
+  const refused = async why => {
+    await assert.rejects(async () => session.gate({ gate: 'result', decision: 'merge' }), why);
+    assert.equal(session.state.stage, 'gate-result');
+    assert.equal(session.state.extraRepos[0].finished, undefined);
+    assert.equal(readFileSync(join(web, 'page.js'), 'utf8'), 'old page\n', 'web was not touched');
+  };
   git(api, 'checkout', '-q', '-b', 'elsewhere');
-  await assert.rejects(async () => session.gate({ gate: 'result', decision: 'merge' }), /MERGE_REFUSED: The repo is on elsewhere/);
-  assert.equal(session.state.stage, 'gate-result');
-  assert.equal(session.state.extraRepos[0].finished, 'merge');
-  assert.equal(readFileSync(join(web, 'page.js'), 'utf8'), 'new page\n', 'web was merged');
+  await refused(/MERGE_REFUSED: api: The repo is on elsewhere/);
   git(api, 'checkout', '-q', 'main');
+  writeFileSync(join(api, 'server.js'), 'my own\n');
+  await refused(/MERGE_REFUSED: api: .*server\.js.* would be overwritten/);
+  git(api, 'checkout', '-q', '--', 'server.js');
+  git(api, 'commit', '-q', '--allow-empty', '-m', 'meanwhile');
+  await refused(/MERGE_REFUSED: api: main cannot fast-forward/);
+  git(api, 'reset', '-q', '--hard', 'HEAD~1');
   await session.gate({ gate: 'result', decision: 'merge' });
   assert.equal(session.state.stage, 'done');
   assert.equal(readFileSync(join(api, 'server.js'), 'utf8'), 'new api\n');
@@ -145,7 +155,10 @@ test('going back still works after one repo was merged and the main one refused'
   git(web, 'add', '-A');
   git(web, 'commit', '-qm', 'my own work');
   assert.throws(() => session.gate({ gate: 'result', decision: 'merge' }), { code: 'MERGE_REFUSED' });
-  assert.equal(session.state.extraRepos[0].finished, 'merge');
+  // Sessions from before the check came first can stand like this: one merged, the main one not.
+  const [extra] = session.state.extraRepos;
+  finishWorktree(extra.dir, extra.worktree, extra.branch, extra.baseBranch, 'merge');
+  extra.finished = 'merge';
   const main = session.state.plan.tasks.find(t => t.repo !== 'api').id;
   await session.rewind({ to: 'task', task: main });
   assert.deepEqual([session.state.stage, session.state.pause], ['gate-result', null]);

@@ -62,10 +62,14 @@ export function rolesForWay(way, ready) {
 // Whether a session can start with the AIs that are there. agents: { [id]: { state } }.
 export function canStart(body, agents) {
   const no = (code, message) => ({ ok: false, code, message });
-  if (AGENT_IDS.some(id => agents[id].state === 'checking')) return no('STILL_CHECKING', 'Hub is still checking which AIs are ready. Try again in a moment.');
+  if (AGENT_IDS.some(id => agents[id].state === 'checking')) return no('STILL_CHECKING', 'It is still being checked which AIs are ready. Try again in a moment.');
   const missing = AGENT_IDS.filter(id => agents[id].state !== 'ready');
-  if (missing.length === AGENT_IDS.length) return no('AGENTS_NOT_READY', 'No AI is ready. Sign in to at least one of Codex, Claude and Antigravity.');
-  if (body?.mode === 'debate') return AGENT_IDS.length - missing.length < 2 ? no('DEBATE_NEEDS_TWO', `A debate needs two AIs. ${names(missing)} ${missing.length > 1 ? 'are' : 'is'} not ready.`) : { ok: true };
+  if (missing.length === AGENT_IDS.length) return no('AGENTS_NOT_READY', `No AI is ready. Sign in to at least one of ${names(AGENT_IDS)}.`);
+  if (body?.mode === 'debate') {
+    const wanted = Array.isArray(body.agents) ? AGENT_IDS.filter(id => body.agents.includes(id)) : AGENT_IDS;
+    const gone = wanted.filter(id => missing.includes(id));
+    return gone.length && wanted.length - gone.length < 2 ? no('DEBATE_NEEDS_TWO', `A debate needs two AIs. ${names(gone)} ${gone.length > 1 ? 'are' : 'is'} not ready.`) : { ok: true };
+  }
   const { orchestrator, coders, reviewer } = body?.roles ?? {};
   const needed = missing.filter(id => id === orchestrator || id === reviewer || (Array.isArray(coders) && coders.includes(id)));
   return needed.length ? no('ROLE_NOT_READY', `${names(needed)} ${needed.length > 1 ? 'have roles' : 'has a role'} here but ${needed.length > 1 ? 'are' : 'is'} not ready.`) : { ok: true };

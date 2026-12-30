@@ -90,5 +90,21 @@ test('a pull-request review shows the diff to every agent and posts the verdict 
   assert.match(posted.file, /^_Review from the Ascend Agent Room: Codex, Claude and Antigravity each reviewed this pull request and Codex wrote the combined verdict\._\n\n## Where they agree/);
   assert.ok(s.state.pr.posted);
   assert.throws(() => s.postReview(), /REVIEW_POSTED/);
+
+  // An older review is posted as itself, also when another one runs or ran since.
+  const { startRoomServer } = await import('../../scripts/agent-room/server.mjs');
+  const old = RoomSession.createDebate(ctx.opts, { mode: 'debate', folder: ctx.repo, pr: '7' });
+  await old.kick();
+  const room = await startRoomServer({ ...ctx.opts, probe: async () => ({ state: 'ready' }), port: 0 });
+  try {
+    const post = id => fetch(`http://127.0.0.1:${room.port}/sessions/${id}/post-review`, { method: 'POST', headers: { authorization: `Bearer ${room.token}`, 'content-type': 'application/json' }, body: '{}' });
+    assert.equal((await post(old.state.id)).status, 200);
+    assert.equal(ctx.ghCalls().filter(c => c.args[1] === 'review').length, 2);
+    assert.ok(JSON.parse(readFileSync(join(old.dir, 'state.json'), 'utf8')).pr.posted);
+    assert.equal((await (await post(old.state.id)).json()).error, 'REVIEW_POSTED');
+    assert.equal((await post('1-abcdef')).status, 404);
+  } finally {
+    await room.close();
+  }
   assert.match(s.transcript.at(-1).text, /posted the review to pull request #7/);
 });
