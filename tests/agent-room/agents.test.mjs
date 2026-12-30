@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -74,6 +74,16 @@ test('role mode maps to each CLI permission flag', () => {
   assert.equal(buildInvocation('agy', 'edit', 'x', opts).args[1], 'accept-edits');
   assert.throws(() => buildInvocation('gpt', 'read', 'x', opts), { code: 'AGENT_UNKNOWN' });
   assert.throws(() => buildInvocation('codex', 'write', 'x', opts), { code: 'MODE_INVALID' });
+});
+
+// D: can be another name for a folder on C: (subst). Gemini then finds its files outside of the folder it was started in, and may not write them.
+test('Gemini starts in the folder behind a link or a borrowed drive letter', async () => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'agy-real-')));
+  mkdirSync(join(root, 'real'));
+  symlinkSync(join(root, 'real'), join(root, 'link'), 'junction');
+  const where = `console.log(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: process.cwd() } }))`;
+  const run = stream => runTurn({ command: process.execPath, args: ['-e', where], stdin: '', outFile: null, stream }, { cwd: join(root, 'link'), timeoutMs: 20_000 });
+  assert.equal((await run('agy')).text, join(root, 'real'));
 });
 
 test('runTurn passes a tricky agy prompt through stdin, unchanged', async () => {

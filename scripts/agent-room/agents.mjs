@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseJsonLine, streamResultText } from './events.mjs';
 import { claudeMcp, cleanConnectors, codexMcp } from './connectors.mjs';
@@ -134,6 +134,8 @@ export function killTree(child) {
   else child.kill('SIGKILL');
 }
 
+const realPlace = dir => { try { return realpathSync.native(dir); } catch { return dir; } };
+
 export function runTurn(invocation, { cwd, timeoutMs, signal, onEvent } = {}) {
   return new Promise(resolve => {
     const started = Date.now();
@@ -145,7 +147,9 @@ export function runTurn(invocation, { cwd, timeoutMs, signal, onEvent } = {}) {
     let timedOut = false;
     let aborted = false;
     let settled = false;
-    const child = spawn(invocation.command, invocation.args, { cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    // Gemini knows its files by their real place. Started under another name of the folder (D: can be a folder of C:), it may not write them.
+    const place = invocation.stream === 'agy' ? realPlace(cwd) : cwd;
+    const child = spawn(invocation.command, invocation.args, { cwd: place, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
     // Stream lines are parsed as they arrive, so the result event survives the stdout cap.
