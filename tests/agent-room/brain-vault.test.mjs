@@ -418,7 +418,7 @@ test('trying again gives the chosen Executive what the house knows, too', async 
   chat.ask('executive', { text: 'Hello' });
   await chat.settled('executive');
   refuse = false;
-  deskRoute({ brain, desk: chat }, 'POST', '/desk/paths/executive/retry', { along: 'FROM THE HOUSE', alongFor: 'codex' });
+  deskRoute({ brain, desk: chat, settings: brain.settings }, 'POST', '/desk/paths/executive/retry', { along: 'FROM THE HOUSE', alongFor: 'codex' });
   await chat.settled('executive');
   assert.match(calls.at(-1).prompt, /FROM THE HOUSE/);
 });
