@@ -107,6 +107,10 @@ test('the team plan is asked for with owned files, and the owner\'s own version 
   await session.kick();
   assert.match(calls[0].prompt, /"owns"/);
   assert.match(calls[0].prompt, /Connections/);
+  // A part that only looks is refused later, so the leader must not plan one.
+  assert.match(calls[0].prompt, /When the parts share nothing, leave Connections out/);
+  assert.match(calls[0].prompt, /When nothing has to be connected, leave Join out/);
+  assert.match(calls[0].prompt, /Every part must change files/);
   assert.equal(session.state.stage, 'gate-plan');
   assert.deepEqual(session.state.plan.tasks.map(t => t.owns), [['src/shared', 'package.json'], ['src/ui'], ['src/scene']]);
   assert.throws(() => session.gate({ gate: 'plan', decision: 'approve', plan: { tasks: [good[0], good[1], { ...good[2], owns: ['src/ui/scene.js'] }] } }), /PLAN_INVALID.*Tasks 2 and 3/);

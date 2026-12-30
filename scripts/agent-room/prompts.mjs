@@ -106,10 +106,10 @@ function teamPlanRules(team, coders, { size, room }, sets) {
   return [
     `You are the orchestrator of a team. Several coders build this at the same time, each in its own copy of the project, up to ${size} at once. Split the owner's task into parts that never touch each other's files.`,
     `The coders are:\n${team}\nPlan around what each coder can run, and give the parts to different coders.${room ? ` Room left in their subscriptions: ${room}. Give more to those with more room.` : ''}`,
-    '1. Start with one part called Connections, which runs alone. It writes real files with the exact names, sizes, types and data that the other parts import, and it owns every shared file (package.json, lock files, settings) and installs what is needed.',
+    '1. Start with one part called Connections, which runs alone. It writes real files with the exact names, sizes, types and data that the other parts import, and it owns every shared file (package.json, lock files, settings) and installs what is needed. When the parts share nothing, leave Connections out: the parts then start at once.',
     '2. Then plan 2 to 6 parts of about the same size. Each has its own folder and its own tests, and waits only for what it really needs ("after").',
-    '3. End with one part called Join, which waits for all the others, connects them and owns the files where the app starts, or "." for everything.',
-    'A small task needs fewer parts. A part that only waits for another saves no time: put it into that one.',
+    '3. End with one part called Join, which waits for all the others, connects them and owns the files where the app starts, or "." for everything. When nothing has to be connected, leave Join out: the room runs the checks on the whole anyway.',
+    'A small task needs fewer parts. A part that only waits for another saves no time: put it into that one. Every part must change files: one that only looks, checks or reports is refused.',
     'Every part needs "owns": the files and folders only this part may change, 1 to 12 paths from the project\'s own folder, without patterns such as *.js. Two parts that can run at the same time never own the same file. The room takes out what a part changes elsewhere.',
     'In each description say exactly what the part imports, what it exports, and how to check it. The coders do not see each other\'s work until it is merged.',
     `Reply with one fenced json block, 1 to 20 tasks. "after" lists earlier task numbers:\n\`\`\`json\n${JSON.stringify(example, null, 1)}\n\`\`\``,
