@@ -1529,6 +1529,7 @@ export class RoomSession {
       this.save();
       return this.kick();
     }
+    if (decision === 'more' && gate === 'result') return this.goOn(note);
     const refused = gate === 'result' && decision === 'reject' ? this.refusedWork() : null;
     if (gate === 'roles') {
       if (decision !== 'approve') throw roomError('DECISION_INVALID');
@@ -1605,6 +1606,23 @@ export class RoomSession {
       addTrouble(state, { kind: 'owner', why: 'You rejected the result.', ...refused });
       this.explain({ guess: false });
     }
+    this.save();
+    return this.kick();
+  }
+
+  // The owner looked at the result and wants something changed: one more task on top of it, by the coder of the last one.
+  goOn(note) {
+    const { state } = this;
+    if (typeof note !== 'string' || !note.trim() || note.length > 2000) throw roomError('NOTE_INVALID', 'Write what to change in up to 2,000 characters.');
+    const { tasks } = state.plan;
+    if (tasks.length >= 20) throw roomError('PLAN_FULL', 'This session already has 20 tasks. Merge or keep it, then start a new one.');
+    tasks.push({ id: tasks.length + 1, title: 'Changes you asked for', assignee: tasks.at(-1).assignee, description: note.trim(), status: 'pending', attempts: 0, reassigned: false, commit: null, notes: '', ...(state.team ? { owns: ['.'] } : {}) });
+    writeFileSync(join(state.repo ? this.dir : state.projectDir, 'PLAN.md'), renderPlan(tasks), 'utf8');
+    for (const key of ['docs', 'page', 'summary']) delete state[key];
+    state.memoryProposal = [];
+    state.stage = 'build';
+    this.dropGuess();
+    this.say('room', `Owner asked for changes to the result: ${note.replace(/\s+/g, ' ').trim()}`);
     this.save();
     return this.kick();
   }

@@ -82,6 +82,17 @@ test('after Hub was closed in the middle of a turn the part goes on in the same 
   assert.ok(has(session, 'a/half.txt') && has(session, 'a/rest.txt'));
 });
 
+test('a team goes on from its result with one more part that may touch every file', { timeout: 60_000 }, async () => {
+  const { session, builds } = await runTeam([part('A', 'claude', ['a/']), part('B', 'codex', ['b/'])], (c, id) => ({ text: 'ok', files: id === 3 ? { 'a/x.txt': 'new', 'c.txt': 'new' } : { [`${'ab'[id - 1]}/x.txt`]: 'x' } }));
+  assert.equal(session.state.stage, 'gate-result');
+  await session.gate({ gate: 'result', decision: 'more', note: 'Say new everywhere.' });
+  assert.equal(session.state.stage, 'gate-result', session.state.pause?.reason);
+  assert.equal(builds.length, 3);
+  assert.equal(readFileSync(join(session.state.projectDir, 'a/x.txt'), 'utf8'), 'new');
+  assert.ok(has(session, 'b/x.txt') && has(session, 'c.txt'));
+  assert.deepEqual(copiesLeft(session), ['', 1]);
+});
+
 test('Stop leaves no copy and no branch, whatever the parts were doing', { timeout: 60_000 }, async () => {
   const run = await runTeam([part('A', 'claude', ['a/']), part('B', 'codex', ['b/'])], (c, id) => (id === 1 ? { text: 'ok', files: { 'a/x.txt': 'x', 'b/no.txt': 'x' } }
     : new Promise(resolve => c.signal.addEventListener('abort', () => resolve({ aborted: true })))), { wait: false, change: s => { s.state.plan.tasks[0].strays = 1; } });

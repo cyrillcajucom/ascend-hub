@@ -99,3 +99,21 @@ test('rewinding to the plan asks for a new plan; rewinds wait for a gate or a pa
   const debate = RoomSession.createDebate({ dataDir: join(s.dir, '..', '..'), settings: testSettings(buildsRoot), runTurn: fakeRunTurn(() => ({ text: 'x' })) }, { question: 'q?', folder: join(buildsRoot, 'folder') });
   assert.throws(() => debate.rewind({ to: 'plan' }), /REWIND_BUILD_ONLY/);
 });
+
+test('a finished result goes on with what the owner wants changed: nothing is thrown away, and it is summed up again', async () => {
+  const { s, calls } = session({ tasks: [{ title: 'One', assignee: 'claude', description: 'd' }, { title: 'Two', assignee: 'codex', description: 'd' }] });
+  await approve(s);
+  const first = s.state.plan.tasks.map(t => t.commit);
+  assert.throws(() => s.gate({ gate: 'result', decision: 'more', note: ' ' }), /NOTE_INVALID/);
+  assert.throws(() => s.gate({ gate: 'result', decision: 'more', note: 'x'.repeat(2001) }), /NOTE_INVALID/);
+  await s.gate({ gate: 'result', decision: 'more', note: 'The button is too small.\nMake it larger.' });
+  assert.equal(s.state.stage, 'gate-result');
+  const third = s.state.plan.tasks[2];
+  assert.deepEqual([third.id, third.title, third.assignee, third.status], [3, 'Changes you asked for', 'codex', 'done']);
+  assert.match(calls.filter(c => c.stage === 'build').at(-1).prompt, /The button is too small\.\nMake it larger\./);
+  assert.deepEqual(s.state.plan.tasks.slice(0, 2).map(t => t.commit), first);
+  assert.equal(calls.filter(c => c.stage === 'finish').length, 2);
+  assert.ok(s.transcript.some(m => m.text === 'Owner asked for changes to the result: The button is too small. Make it larger.'));
+  s.state.plan.tasks.length = 20;
+  assert.throws(() => s.gate({ gate: 'result', decision: 'more', note: 'again' }), /PLAN_FULL/);
+});
