@@ -94,7 +94,7 @@ function actionsHelp(path, now, desk) {
     path.house && desk && ['entry', { ...at, list: 'the list', values: { field: 'value' }, guessed: ['field'], text: 'their words' }, 'entry: writes something down with one of the owner\'s assistants, when what they say belongs to its list. Take the ids of the path, the list and its fields from the owner\'s assistants below. In guessed name each number the owner did not say. Add "day" (like 2026-12-30) or "time" (like 13:10) only when the owner says when it was. When two assistants could be meant, ask which one instead.'],
     path.house && desk && ['assistant', { text: 'the owner\'s own sentence' }, 'assistant: when the owner wants somebody who keeps track of something for them or does one kind of thing for good ("you will be …", "I want someone who …", "track my …"). Copy their sentence. The house then looks around, suggests how it works, and the owner decides. Not for a single task, reminder or question, and not when a path below does it already.'],
     ...(desk ? [
-      ['handoff', { text: 'the whole message', ...at }, `handoff: sends a message to the chat of a path, where its own AIs answer it.${path.house ? ' It starts only after the owner clicks.' : ''}`],
+      ['handoff', { text: 'the whole message', ...at, ...(path.house ? { goal: 'what comes out of it' } : {}) }, `handoff: sends a message to the chat of a path, where its own AIs answer it.${path.house ? ' It is an order: the goal says in one line when it is done. Leave the goal out when the owner did not say it, then the house asks. It starts only after the owner clicks, or by itself with an assistant the owner trusts with it. What came of the last ones stands below.' : ''}`],
       ['ask', { agent: 'codex', text: 'the whole question' }, 'ask: asks Codex ("codex") or Gemini ("agy") one question. They see nothing but its text, so write everything they need into it. Their answer appears in this chat after yours.'],
       ['start', { mode: 'debate', text: 'the question', ...at }, 'start: offers a debate between the AIs ("debate"), a build in the Agent Room ("build", with the whole task as its text) or a build by a team that works on several parts at once ("team", when the task splits into parts in different files). It starts only after the owner clicks. Leave path out when it belongs to none.'],
     ] : []),
@@ -264,7 +264,7 @@ function readExecutiveAction(value, { n, type, text }, { targets, house }, refus
   const whole = typeof value.text === 'string' ? value.text.trim() : '';
   if (!whole || whole.length > MAX_PASSED_ON) return refuse(`What it passes on is 1 to ${MAX_PASSED_ON} characters.`);
   if (type === 'ask') return ['codex', 'agy'].includes(value.agent) ? { n, type, text: whole, state: 'done', agent: value.agent } : refuse('It can ask Codex or Gemini.');
-  if (type === 'handoff') return target ? { n, type, text: whole, state: 'done', ...place } : refuse('It did not say which path.');
+  if (type === 'handoff') return target ? { n, type, text: whole, state: 'done', ...place, ...(house && typeof value.goal === 'string' && value.goal.trim() ? { goal: oneLine(value.goal).slice(0, 300) } : {}) } : refuse('It did not say which path.');
   return ['debate', 'build', 'team'].includes(value.mode) ? { n, type, text: whole, state: 'done', mode: value.mode, ...place } : refuse('It can start a debate, a build or a team.');
 }
 

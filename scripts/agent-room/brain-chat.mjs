@@ -161,8 +161,11 @@ export class DeskChat {
     if (this.turns.has(EXECUTIVE)) return false;
     const [title, nothing] = BRIEFS[kind];
     const lines = [...(facts.length ? [title] : []), ...facts.map(f => `- ${f.text}`), ...(facts.every(f => f.text.startsWith(GOAL)) ? [nothing] : [])];
-    this.brain.append(EXECUTIVE, { from: 'hub', brief: kind, text: lines.join('\n') });
+    // In the house each part has its head, and Claude is only asked when something changed or needs the owner.
+    const parted = facts.some(f => f.part), heads = [...new Set(facts.map(f => f.part))];
+    this.brain.append(EXECUTIVE, { from: 'hub', brief: kind, text: parted ? heads.map(h => [`**${h}**`, '', ...facts.filter(f => f.part === h).map(f => `- ${f.text}`)].join('\n')).join('\n\n') : lines.join('\n') });
     this.brain.save(`desk: ${EXECUTIVE}`);
+    if (parted && !heads.some(h => ['Needs you', 'What changed'].includes(h))) return true;
     if (this.openToClaude(facts).length) this.start(EXECUTIVE, turn => this.comment(kind, facts, turn));
     return true;
   }

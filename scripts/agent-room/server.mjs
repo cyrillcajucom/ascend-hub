@@ -390,8 +390,9 @@ export async function startRoomServer({ dataDir, settings, runTurn: runCli = rea
     attempt('Briefs', () => {
       const kind = briefs.due(now());
       if (!kind || desk.thinking(EXECUTIVE)) return;
+      const facts = briefs.facts(kind, now()); // since the one before
       briefs.sent(kind, now()); // first, so a chat that cannot be written does not bring it back every few seconds
-      desk.brief(kind, briefs.facts(kind, now()));
+      desk.brief(kind, facts);
     });
   };
   const dueReminders = () => { try { return brain.elsewhere ? [] : reminders.due(); } catch { return []; } };

@@ -193,3 +193,41 @@ test('a brief that waits for its turn obeys a path that refuses Claude meanwhile
   assert.match(calls.at(-1).prompt, /draw the logo[\s\S]*1 more line/);
   assert.doesNotMatch(calls.at(-1).prompt, /SECRET/);
 });
+
+const inHouse = (d, own) => { d.brain.settings.house = true; const file = d.brain.file(EXECUTIVE, 'house.json'); mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, JSON.stringify(own)); };
+
+test('in the house a brief has five parts, what needs the owner first, and asks no AI when nothing changed', async () => {
+  const d = setUp(), { briefs, brain } = d;
+  const path = brain.create({ name: 'Lamp' });
+  inHouse(d, { here: at('07:00'), needs: [1, 2, 3, 4].map(n => ({ text: `Order ${n}`, sources: [] })), changed: [{ text: 'old', at: at('06:00', 23) }, { text: 'Lamp: 2 entries', at: at('07:00'), sources: [path.id] }], looked: [{ text: '1 assistant' }], missed: [] });
+  for (const n of [1, 2, 3, 4]) d.lists.add(path.id, { text: `Step ${n}` }, at('06:00'));
+  const facts = briefs.facts('morning', at('08:00'), at('08:00', 23));
+  assert.deepEqual([...new Set(facts.map(f => f.part))], ['Needs you', 'What changed', 'Looked at', 'Next']);
+  const of = part => facts.filter(f => f.part === part).map(f => f.text);
+  assert.deepEqual(of('Needs you'), ['Order 1', 'Order 2', 'Order 3', 'And 1 more on Today.']);
+  assert.deepEqual(of('What changed'), ['Lamp: 2 entries']);
+  assert.deepEqual(of('Next'), ['Step 1 (Lamp)', 'Step 2 (Lamp)', 'Step 3 (Lamp)']);
+  assert.deepEqual(facts.find(f => f.text === 'Lamp: 2 entries').sources, [path.id]);
+  inHouse(d, { here: at('07:00') });
+  let asked = 0;
+  d.chat.start = () => { asked++; };
+  d.chat.brief('morning', briefs.facts('morning', at('08:00')));
+  assert.match(brain.chat(EXECUTIVE).at(-1).text, /^\*\*Looked at\*\*\n\n- 5 paths, 4 open tasks, 0 reminders\n\n\*\*Next\*\*\n\n- Step 1/);
+  assert.equal(asked, 0);
+  inHouse(d, { here: at('07:00'), needs: [{ text: 'Order 1' }] });
+  d.chat.brief('morning', briefs.facts('morning', at('08:00')));
+  assert.equal(asked, 1);
+});
+
+test('after days away there is one brief, and it comes when somebody is there again', () => {
+  const d = setUp(), { briefs } = d;
+  briefs.setTimes({ morning: '08:00', evening: '20:00' });
+  inHouse(d, { here: at('08:30', 1) });
+  assert.equal(briefs.due(at('20:00', 1)), 'evening');
+  briefs.sent('evening', at('20:00', 1));
+  assert.deepEqual([briefs.due(at('08:00', 2)), briefs.next(at('08:00', 2)), briefs.due(at('20:00', 14))], [null, null, null]);
+  inHouse(d, { here: at('15:00', 15) });
+  assert.equal(briefs.due(at('15:01', 15)), 'morning', 'at once, not at the next time');
+  briefs.sent('morning', at('15:01', 15));
+  assert.equal(briefs.due(at('15:02', 15)), null);
+});

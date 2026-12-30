@@ -14,6 +14,8 @@ const MAX_TASKS = 50;
 const MAX_BRIEF_TASKS = 20;
 const MAX_GOALS = 3;
 const MAX_GOAL = 200;
+const AWAY_MS = 36 * 60 * 60_000; // nobody opened the house since the last brief, and that one is this old
+const PARTS = { needs: 'Needs you', changed: 'What changed', looked: 'Looked at', missed: 'Could not look at', next: 'Next', goals: 'Goals' };
 
 const lastMidnight = now => new Date(now).setHours(0, 0, 0, 0);
 const byTime = (a, b) => a.at.localeCompare(b.at);
@@ -33,16 +35,16 @@ export class Briefs {
     let saved = null;
     try { saved = readJson(this.file, {}); } catch { /* damaged */ }
     const damaged = !saved || typeof saved !== 'object' || Array.isArray(saved);
-    const { morning, evening, sent, goals } = damaged ? {} : saved;
+    const { morning, evening, sent, goals, sentAt } = damaged ? {} : saved;
     const valid = value => (TIME.test(value) ? value : null);
-    return { times: { morning: valid(morning), evening: valid(evening) }, sent: { ...sent },
+    return { times: { morning: valid(morning), evening: valid(evening) }, sent: { ...sent }, sentAt: Number(sentAt) || 0,
       goals: (Array.isArray(goals) ? goals : []).filter(g => typeof g === 'string' && g).slice(0, MAX_GOALS), damaged };
   }
 
   // Everything in the file at once, so that no change drops the rest.
   write(change) {
-    const { times, sent, goals } = this.read();
-    writeJsonAtomic(this.file, { ...times, sent, goals, ...change });
+    const { times, sent, goals, sentAt } = this.read();
+    writeJsonAtomic(this.file, { ...times, sent, goals, ...(sentAt ? { sentAt } : {}), ...change });
   }
 
   times() { return this.read().times; }
@@ -68,22 +70,38 @@ export class Briefs {
     return times;
   }
 
+  // What the house knows and Hub does not: what needs the owner, what its assistants did, and when somebody last had it open.
+  house() {
+    if (!this.brain.settings.house) return null;
+    try { const own = readJson(this.brain.file(EXECUTIVE, 'house.json'), null); return own && typeof own === 'object' ? own : null; } catch { return null; }
+  }
+
+  // After some days away there is one brief, not one for each day: the next one waits until somebody is there again.
+  away(now) {
+    const { sentAt } = this.read(), here = Number(this.house()?.here);
+    if (!sentAt || !here) return null;
+    return here < sentAt ? 'away' : now - sentAt > AWAY_MS && now - here < WINDOW_MS ? 'back' : null;
+  }
+
   due(now) {
-    const { times, sent } = this.read();
+    const { times, sent } = this.read(), away = this.away(now);
+    if (away === 'away') return null;
+    if (away === 'back' && !Object.values(sent).includes(dayOf(now))) { const kind = ['morning', 'evening'].find(k => times[k]); if (kind) return kind; }
     const late = kind => { const [h, m] = times[kind].split(':'); return now - new Date(now).setHours(h, m, 0, 0); };
     return ['evening', 'morning'].find(kind => times[kind] && sent[kind] !== dayOf(now) && late(kind) >= 0 && late(kind) <= WINDOW_MS) ?? null;
   }
 
   // When the next one comes, in ms, or null. A time that is over but still within its window counts as now.
   next(now) {
-    const { times, sent } = this.read();
+    const { times, sent } = this.read(), away = this.away(now);
+    if (away === 'away') return null;
     const on = (kind, days) => { const d = new Date(now); d.setDate(d.getDate() + days); const [h, m] = times[kind].split(':'); return d.setHours(h, m, 0, 0); };
     const all = ['morning', 'evening'].filter(kind => times[kind]).map(kind => (sent[kind] !== dayOf(now) && now - on(kind, 0) <= WINDOW_MS ? on(kind, 0) : on(kind, 1)));
     return all.length ? Math.min(...all) : null;
   }
 
   sent(kind, now) {
-    this.write({ sent: { ...this.read().sent, [kind]: dayOf(now) } });
+    this.write({ sent: { ...this.read().sent, [kind]: dayOf(now) }, sentAt: now });
   }
 
   // The reminders and tasks of every active path. A file that cannot be read is named in `problems` and skipped.
@@ -126,7 +144,9 @@ export class Briefs {
   }
 
   // One line each. sources: every path its words came from; an AI that one of them refuses may not read the line.
-  facts(kind, now) {
+  facts(kind, now, since = this.read().sentAt) {
+    const own = this.house();
+    if (own) return this.parts(kind, now, own, since);
     const { paths, reminders, tasks, read } = this.collect();
     const place = item => (item.path === EXECUTIVE ? '' : ` (${item.pathName})`);
     const from = (...items) => [...new Set(items.flatMap(i => [i.path, ...(i.sources ?? [])]))].filter(id => id !== EXECUTIVE);
@@ -156,5 +176,34 @@ export class Briefs {
       ...logged.map(e => fact(`Logged: ${e.text}${place(e)}`, e)),
       ...read(() => this.sessions(lastMidnight(now))).map(s => ({ text: `Agent Room, ${s.stage}: ${s.title}`, sources: [] })),
     ];
+  }
+
+  // In the house a brief has five parts, what needs the owner first. A part without anything is left out.
+  parts(kind, now, own, since) {
+    const { paths, reminders, tasks, problems } = this.collect(), from = since || lastMidnight(now);
+    const place = item => (item.path === EXECUTIVE ? '' : ` (${item.pathName})`), when = at => (dayOf(at) === dayOf(now) ? time(new Date(at)) : dayAndTime(at));
+    const sources = item => [...new Set([item.path, ...(item.sources ?? [])])].filter(id => id !== EXECUTIVE);
+    const lines = list => (Array.isArray(list) ? list : []).filter(l => typeof l?.text === 'string' && l.text).map(l => ({ text: l.text, sources: Array.isArray(l.sources) ? l.sources : [], at: Number(l.at) || 0 }));
+    const few = (all, most, word) => [...all.slice(0, most), ...(all.length > most ? [{ text: `And ${all.length - most} more ${word}.`, sources: [] }] : [])];
+    const open = reminders.filter(r => !r.doneAt), openTasks = tasks.filter(t => !t.doneAt), names = new Set(paths.map(p => p.id));
+    const today = r => Date.parse(r.at) < lastMidnight(now) + 24 * 60 * 60_000, fresh = at => Boolean(at) && Date.parse(at) >= from;
+    const made = {
+      needs: few([...open.filter(r => r.dueSince).map(r => ({ text: `Reminder, due since ${when(r.at)}: ${r.text}${place(r)}`, sources: sources(r) })), ...lines(own.needs)], 3, 'on Today'),
+      changed: [
+        ...tasks.filter(t => fresh(t.doneAt)).map(t => ({ text: `${t.kind === 'bug' ? 'Bug' : 'Task'} done: ${t.text}${place(t)}`, sources: sources(t) })),
+        ...reminders.filter(r => fresh(r.lastDone)).map(r => ({ text: `Reminder done: ${r.text}${place(r)}`, sources: sources(r) })),
+        ...lines(own.changed).filter(l => l.at >= from),
+        ...this.sessionLines(from, problems),
+      ],
+      looked: [{ text: `${paths.length} ${paths.length === 1 ? 'path' : 'paths'}, ${openTasks.length} open ${openTasks.length === 1 ? 'task' : 'tasks'}, ${open.length} ${open.length === 1 ? 'reminder' : 'reminders'}`, sources: [] }, ...lines(own.looked)],
+      missed: [...problems.map(text => ({ text, sources: [] })), ...lines(own.missed)],
+      next: [...open.filter(r => !r.dueSince && today(r)).sort(byTime).map(r => ({ text: `${when(r.at)}: ${r.text}${place(r)}`, sources: sources(r) })), ...openTasks.map(t => ({ text: `${t.text}${place(t)}`, sources: sources(t) }))].slice(0, 3),
+      goals: kind === 'evening' ? this.goals().map(text => ({ text: `${GOAL}${text}`, sources: [] })) : [],
+    };
+    return Object.entries(PARTS).flatMap(([part, title]) => made[part].map(({ text, sources }) => ({ text, sources: sources.filter(id => names.has(id)).length === sources.length ? sources : [...sources, 'gone'], part: title })));
+  }
+
+  sessionLines(since, problems) {
+    try { return this.sessions(since).map(s => ({ text: `Agent Room, ${s.stage}: ${s.title}`, sources: [] })); } catch (error) { problems.push(error.message); return []; }
   }
 }
