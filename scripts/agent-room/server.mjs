@@ -14,7 +14,7 @@ import { cleanWhy, keepCase, shown } from './cases.mjs';
 import { connectorList } from './connectors.mjs';
 import { AGENT_IDS } from './parse.mjs';
 import { listDebateFolders, listRepos, resolveRepo, roomDataDir, roomError } from './paths.mjs';
-import { finishWorktree, producedBlob, producedFiles, producedZip, projectFile, projectFiles, rootCommit, suggestCheck } from './project.mjs';
+import { changedFiles, commitAll, commitsSince, finishWorktree, producedBlob, producedFiles, producedZip, projectFile, projectFiles, rootCommit, suggestCheck } from './project.mjs';
 import { PAGE_POLICY, projectHtml } from './page-html.mjs';
 import { describeProject, editItem, listProjects, pageView, projectKey } from './project-page.mjs';
 import { AGENT_NAMES } from './prompts.mjs';
@@ -94,7 +94,26 @@ function leftoverWorktrees(dataDir) {
   if (!existsSync(sessions)) return [];
   return readdirSync(sessions).map(id => readJson(join(sessions, id, 'state.json')))
     .filter(s => s?.stage === 'stopped' && s.repo && existsSync(s.projectDir))
-    .map(s => ({ id: s.id, project: s.project, dir: s.projectDir, branch: s.repo.branch, repo: s.repo.dir }));
+    .map(s => ({ id: s.id, project: s.project, dir: s.projectDir, branch: s.repo.branch, repo: s.repo.dir, title: summaryOf(s).title, createdAt: s.createdAt, ...inside(s) }));
+}
+// Every folder a session of several repos has. The main one has no name.
+const foldersOf = s => [{ name: '', repo: s.repo.dir, dir: s.projectDir, branch: s.repo.branch, base: s.repo.base }, ...(s.extraRepos ?? []).map(e => ({ name: `${e.id}/`, repo: e.dir, dir: e.worktree, branch: e.branch, base: e.base }))].filter(f => existsSync(f.dir));
+// commits: what the session committed; unsaved: files that no commit has. Both are null when Git cannot read a folder.
+function inside(s) {
+  try {
+    const folders = foldersOf(s);
+    return { commits: folders.reduce((n, f) => n + commitsSince(f.dir, 'HEAD', [f.base]), 0), unsaved: folders.flatMap(f => changedFiles(f.dir, 'HEAD').map(path => f.name + path)) };
+  } catch { return { commits: null, unsaved: null }; }
+}
+// One of them, as the owner says: save commits what no commit has and keeps the branch, drop deletes the branch too.
+function cleanOne(dataDir, { id, how }) {
+  const found = leftoverWorktrees(dataDir).filter(w => w.id === id);
+  if (!found.length || !['save', 'drop'].includes(how)) throw roomError('WORKTREE_UNKNOWN', 'This folder is not there any more.');
+  for (const f of foldersOf(readJson(join(dataDir, 'sessions', id, 'state.json')))) {
+    if (how === 'save') commitAll(f.dir, `Kept from a stopped session: ${found[0].title}`);
+    finishWorktree(f.repo, f.dir, f.branch, null, how === 'save' ? 'keep' : 'reject');
+  }
+  return found;
 }
 
 const SESSION_ID = /^\d+-[0-9a-f]{6}$/;
@@ -547,6 +566,7 @@ export async function startRoomServer({ dataDir, settings, runTurn: runCli = rea
       }
       if (route === 'GET /worktrees') return send(200, { worktrees: leftoverWorktrees(dataDir) });
       if (route === 'POST /worktrees/clean') {
+        if (body?.id !== undefined) return send(200, { removed: cleanOne(dataDir, body) });
         const removed = leftoverWorktrees(dataDir);
         for (const w of removed) finishWorktree(w.repo, w.dir, w.branch, null, 'keep');
         return send(200, { removed });

@@ -68,6 +68,41 @@ test('a pull request that cannot be opened keeps the gate open', async () => {
   assert.ok(existsSync(session.state.projectDir));
 });
 
+test('one leftover folder at a time: what is not saved is told, and it is saved on the branch or thrown away', async () => {
+  const { startRoomServer } = await import('../../scripts/agent-room/server.mjs');
+  const ctx = setup();
+  const other = join(ctx.repo, '..', 'other');
+  mkdirSync(other);
+  git(other, 'init', '-q', '-b', 'main');
+  writeFileSync(join(other, 'b.txt'), 'b\n');
+  git(other, 'add', '-A');
+  git(other, 'commit', '-q', '-m', 'init');
+  ctx.opts.settings.debateFolders.push(other);
+  const stop = async more => { const s = RoomSession.create(ctx.opts, { task: 'Greet them', roles: ROLES, repo: ctx.repo, ...more }); await s.stop(); return s.state; };
+  const kept = await stop({ project: 'kept', extraRepos: [other] });
+  const thrown = await stop({ project: 'thrown' });
+  writeFileSync(join(kept.projectDir, 'app.js'), 'by hand\n');
+  writeFileSync(join(kept.extraRepos[0].worktree, 'new ü.txt'), 'new\n');
+  const room = await startRoomServer({ ...ctx.opts, probe: async () => ({ state: 'ready' }), port: 0 });
+  try {
+    const call = async (method, path, body) => { const res = await fetch(`http://127.0.0.1:${room.port}${path}`, { method, headers: { authorization: `Bearer ${room.token}`, 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) }); return { status: res.status, ...await res.json() }; };
+    const listed = (await call('GET', '/worktrees')).worktrees;
+    assert.deepEqual(listed.map(w => [w.project, w.title, w.commits, w.unsaved]), [['kept', 'Greet them', 0, ['app.js', 'other/new ü.txt']], ['thrown', 'Greet them', 0, []]]);
+    for (const wrong of [{ id: 'x', how: 'save' }, { id: kept.id, how: 'all' }, { id: kept.id }]) assert.equal((await call('POST', '/worktrees/clean', wrong)).status, 400, JSON.stringify(wrong));
+    assert.ok(existsSync(kept.projectDir));
+    assert.deepEqual((await call('POST', '/worktrees/clean', { id: kept.id, how: 'save' })).removed.map(w => w.id), [kept.id]);
+    assert.equal(git(ctx.repo, 'show', `${kept.repo.branch}:app.js`).stdout, 'by hand\n');
+    assert.equal(git(other, 'show', `${kept.repo.branch}:new ü.txt`).stdout, 'new\n');
+    assert.deepEqual([kept.projectDir, kept.extraRepos[0].worktree, thrown.projectDir].map(existsSync), [false, false, true]);
+    await call('POST', '/worktrees/clean', { id: thrown.id, how: 'drop' });
+    assert.deepEqual([existsSync(thrown.projectDir), git(ctx.repo, 'branch', '--list', thrown.repo.branch).stdout.trim()], [false, '']);
+    assert.deepEqual((await call('GET', '/worktrees')).worktrees, []);
+    assert.equal(readFileSync(join(ctx.repo, 'app.js'), 'utf8').replace('\r', ''), 'hello\n', 'your own copy is as it was');
+  } finally {
+    await room.close();
+  }
+});
+
 test('stopped repo sessions list their leftover worktrees, and cleaning removes them but keeps the branches', async () => {
   const { startRoomServer } = await import('../../scripts/agent-room/server.mjs');
   const ctx = setup();
