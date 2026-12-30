@@ -12,7 +12,7 @@ const MAX_VAULT_NOTES = 200_000; // a note of the owner's own vault may be longe
 // The assistant at the top of the Desk. It has a chat and notes like a path, but it is not one: it is never listed, cannot
 // change, and only Claude answers there.
 export const EXECUTIVE = 'executive';
-const EXECUTIVE_CHAT = Object.freeze({ id: EXECUTIVE, name: 'Executive', kind: EXECUTIVE, parent: null, looks: [], agents: ['claude'], repo: null, tracker: null, archived: false });
+const EXECUTIVE_CHAT = Object.freeze({ id: EXECUTIVE, name: 'Executive', kind: EXECUTIVE, parent: null, looks: [], repo: null, tracker: null, archived: false });
 const MAX_NAME = 40;
 const MAX_LOOKS = 8;
 const PATH_ID = /^[a-z0-9-]{1,40}-[0-9a-f]{6}$/;
@@ -79,11 +79,18 @@ export class Brain {
 
   // all: a list the caller already has, so one request reads the files once.
   get(id, all = this.list()) {
-    if (id === EXECUTIVE) return EXECUTIVE_CHAT;
+    if (id === EXECUTIVE) return { ...EXECUTIVE_CHAT, agents: [this.leader()] };
     this.file(id);
     const path = all.find(p => p.id === id);
     if (!path) throw roomError('PATH_UNKNOWN', id);
     return path;
+  }
+
+  // Which AI is the Executive. The owner chooses it; Claude when nothing was chosen.
+  leader() {
+    let ai;
+    try { ({ ai } = readJson(this.file(EXECUTIVE, 'leader.json')) ?? {}); } catch { /* damaged: as if nothing was chosen */ }
+    return AGENT_IDS.includes(ai) ? ai : 'claude';
   }
 
   known(id) {
@@ -107,7 +114,12 @@ export class Brain {
 
   // Only the fields named here can change; the rest of `change` is ignored.
   update(id, change = {}) {
-    if (id === EXECUTIVE) throw roomError('PATH_FIXED', 'The Executive cannot be changed.');
+    if (id === EXECUTIVE) {
+      if (!AGENT_IDS.includes(change.ai)) throw roomError('PATH_FIXED', 'Only the AI of the Executive can be changed.');
+      mkdirSync(this.file(id), { recursive: true });
+      writeJsonAtomic(this.file(id, 'leader.json'), { ai: change.ai });
+      return this.get(id);
+    }
     const all = this.list();
     const path = this.get(id, all);
     const next = { ...readJson(this.file(id, 'path.json')) };
@@ -182,9 +194,9 @@ export class Brain {
   }
 
   // What a path reads besides itself: its own sub paths and the paths it looks at. Their own looks do not come along.
-  // The Executive reads every path that allows Claude.
+  // The Executive reads every path that allows the AI it is.
   sources(id, all = this.list()) {
-    if (id === EXECUTIVE) return all.filter(p => !p.archived && p.agents.includes('claude'));
+    if (id === EXECUTIVE) return all.filter(p => !p.archived && p.agents.includes(this.leader()));
     const path = this.get(id, all);
     return all.filter(p => !p.archived && (p.parent === id || path.looks.includes(p.id)));
   }

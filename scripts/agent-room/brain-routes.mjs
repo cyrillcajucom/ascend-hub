@@ -71,6 +71,7 @@ export function deskRoute({ brain, desk, settings, tasks, reminders, trackers, b
   }
   if (method !== 'POST') return null;
   if (!verb) {
+    if (id === EXECUTIVE && desk.thinking(id)) throw roomError('PATH_BUSY', 'The Executive is still answering.');
     const path = brain.update(id, body);
     brain.save(`desk: ${id} changed`);
     return { status: 200, body: { path } };

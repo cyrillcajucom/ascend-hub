@@ -48,7 +48,7 @@ export class DeskChat {
 
   // files: what the owner attached, as { path, data: base64 }. A message may be only files.
   // along: only from the house, what the Executive should know for this one message. It is not kept in the chat.
-  ask(id, { text, level = 'auto', files: upload, along } = {}) {
+  ask(id, { text, level = 'auto', files: upload, along, alongFor } = {}) {
     if (typeof text !== 'string' || (!text.trim() && !upload?.length) || text.length > MAX_MESSAGE) throw roomError('MESSAGE_INVALID', `A message is 1 to ${MAX_MESSAGE} characters.`);
     if (level !== 'auto' && !LEVELS.includes(level)) throw roomError('MESSAGE_INVALID', 'The level is auto, quick, normal or hard.');
     const attached = cleanUpload(upload);
@@ -57,7 +57,7 @@ export class DeskChat {
     // Only an AI can look at a file, so a message with one is never a short entry or an old question.
     const { about, ...short } = (!attached.length && this.actions.short(id, said, this.now())) || {};
     const message = this.keep(id, { from: 'you', text: said, ...(level === 'auto' ? {} : { level }), ...(about ? { sources: about } : {}) }, attached);
-    this.takeAlong(id, message, along);
+    this.takeAlong(id, message, along, alongFor);
     if (short.text) {
       this.brain.append(id, { from: 'hub', short: true, ...short });
       this.brain.save(`desk: ${id}`);
@@ -71,8 +71,9 @@ export class DeskChat {
     return message;
   }
 
-  takeAlong(id, message, along) {
-    this.along = this.settings.house && id === EXECUTIVE && typeof along === 'string' ? { of: message.id, text: along.slice(0, MAX_ALONG) } : null;
+  // alongFor: the AI it was put together for. Another one must not get it, it may hold what is closed to that one.
+  takeAlong(id, message, along, alongFor = 'claude') {
+    this.along = this.settings.house && id === EXECUTIVE && typeof along === 'string' ? { of: message.id, for: alongFor, text: along.slice(0, MAX_ALONG) } : null;
   }
 
   // Adds a message of the owner to the chat, after its files.
@@ -97,13 +98,13 @@ export class DeskChat {
 
   // Answers the last question again when nobody did: an error, or Hub closed meanwhile. fresh: a saved answer did, and the
   // owner wants a new one.
-  retry(id, { fresh = false, along } = {}) {
+  retry(id, { fresh = false, along, alongFor } = {}) {
     this.checkFree(id);
     const messages = this.brain.chat(id);
     const last = messages.at(-1);
     if (fresh ? !last?.saved : last?.from !== 'you' && !last?.failed) throw roomError('NOTHING_TO_RETRY');
     const question = messages.findLast(m => m.from === 'you');
-    this.takeAlong(id, question, along);
+    this.takeAlong(id, question, along, alongFor);
     this.start(id, turn => this.reply(id, question, turn));
   }
 
@@ -155,37 +156,37 @@ export class DeskChat {
     this.brain.save(`desk: ${id}`);
   }
 
-  // Posts one of the two daily briefs: Hub's own list at once, then a line from Claude on the part Claude may read.
+  // Posts one of the two daily briefs: Hub's own list at once, then a line from the Executive on the part it may read.
   // facts: see Briefs. False when the Executive is still answering.
   brief(kind, facts) {
     if (this.turns.has(EXECUTIVE)) return false;
     const [title, nothing] = BRIEFS[kind];
     const lines = [...(facts.length ? [title] : []), ...facts.map(f => `- ${f.text}`), ...(facts.every(f => f.text.startsWith(GOAL)) ? [nothing] : [])];
-    // In the house each part has its head, and Claude is only asked when something changed or needs the owner.
+    // In the house each part has its head, and the Executive is only asked when something changed or needs the owner.
     const parted = facts.some(f => f.part), heads = [...new Set(facts.map(f => f.part))];
     this.brain.append(EXECUTIVE, { from: 'hub', brief: kind, text: parted ? heads.map(h => [`**${h}**`, '', ...facts.filter(f => f.part === h).map(f => `- ${f.text}`)].join('\n')).join('\n\n') : lines.join('\n') });
     this.brain.save(`desk: ${EXECUTIVE}`);
     if (parted && !heads.some(h => ['Needs you', 'What changed'].includes(h))) return true;
-    if (this.openToClaude(facts).length) this.start(EXECUTIVE, turn => this.comment(kind, facts, turn));
+    if (this.openToLeader(facts).length) this.start(EXECUTIVE, turn => this.comment(kind, facts, turn));
     return true;
   }
 
-  openToClaude(facts) {
+  openToLeader(facts, leader = this.brain.leader()) {
     const allowedBy = this.brain.allowedBy();
-    return facts.filter(f => f.sources.every(id => allowedBy.get(id)?.includes('claude')));
+    return facts.filter(f => f.sources.every(id => allowedBy.get(id)?.includes(leader)));
   }
 
-  // Nothing is added when Claude cannot answer: the list stands on its own.
+  // Nothing is added when it cannot answer: the list stands on its own.
   async comment(kind, all, turn) {
-    const facts = this.openToClaude(all); // only now: a path may have been closed to Claude while this turn waited
+    const agent = this.brain.leader(), facts = this.openToLeader(all, agent); // only now: a path may have been closed to it while this turn waited
     if (!facts.length) return;
     const started = Date.now();
-    const choice = this.settings.models.quick.claude;
-    turn.agent = 'claude';
-    const { text } = await this.runAgent('claude', choice, { prompt: briefPrompt({ kind, facts: facts.map(f => f.text), hidden: all.length - facts.length, now: new Date(this.now()) }), repo: null, signal: turn.controller.signal });
+    const choice = this.settings.models.quick[agent];
+    turn.agent = agent;
+    const { text } = await this.runAgent(agent, choice, { prompt: briefPrompt({ agent, kind, facts: facts.map(f => f.text), hidden: all.length - facts.length, now: new Date(this.now()) }), repo: null, signal: turn.controller.signal });
     if (!text?.trim() || turn.controller.signal.aborted) return;
     const sources = [...new Set(facts.flatMap(f => f.sources))];
-    this.brain.append(EXECUTIVE, { from: 'claude', text: text.trim().slice(0, MAX_COMMENT), level: 'quick', auto: true, model: choice.model, ...(sources.length ? { sources } : {}), ms: Date.now() - started });
+    this.brain.append(EXECUTIVE, { from: agent, lead: true, text: text.trim().slice(0, MAX_COMMENT), level: 'quick', auto: true, model: choice.model, ...(sources.length ? { sources } : {}), ms: Date.now() - started });
     this.brain.save(`desk: ${EXECUTIVE}`);
   }
 
@@ -209,12 +210,12 @@ export class DeskChat {
     return value?.known === true && typeof value.answer === 'string' && value.answer.trim() ? value.answer.trim().slice(0, 1000) : null;
   }
 
-  // Why the Executive is silent. Only Claude answers there.
-  claudeTrouble(why) {
-    const until = this.coolingUntil.claude;
-    if (why === 'at its limit') return `Claude is at its limit until ${until - this.now() > 20 * 60 * 60_000 ? `${new Date(until).toLocaleDateString('en-GB', { weekday: 'long' })} ` : ''}${clock(until)}.`;
-    if (why === 'not signed in') return `Claude is not signed in on this PC. Run this in a PowerShell window, then ask again: \`& "${this.settings.agents.claude.command}" auth login\`.`;
-    return why === 'not installed' ? 'Claude\'s command-line tool is not installed on this PC.' : `Claude could not answer: ${why}.`;
+  // Why the Executive is silent. Only the AI the owner chose answers there.
+  leaderTrouble(agent, why) {
+    const until = this.coolingUntil[agent], name = DESK_NAMES[agent];
+    if (why === 'at its limit') return `${name} is at its limit until ${until - this.now() > 20 * 60 * 60_000 ? `${new Date(until).toLocaleDateString('en-GB', { weekday: 'long' })} ` : ''}${clock(until)}.`;
+    if (why === 'not signed in') return agent !== 'claude' ? `${name} is not signed in on this PC. Sign in there, then ask again.` : `Claude is not signed in on this PC. Run this in a PowerShell window, then ask again: \`& "${this.settings.agents.claude.command}" auth login\`.`;
+    return why === 'not installed' ? `${name}'s command-line tool is not installed on this PC.` : `${name} could not answer: ${why}.`;
   }
 
   // The message to add to the chat, or null when the room is closing.
@@ -254,12 +255,12 @@ export class DeskChat {
         if (result.reply) {
           const { text, actions, general, feeling } = result.reply;
           const done = actions.map(a => this.actions.perform(id, a, { said: view.said, asked: question.text, keep: true, drew: view.drew, now: this.now() }));
-          return { from: agent, text, level, auto, model: choice.model, ...(view.drew.length ? { sources: view.drew } : {}), ...(done.length ? { actions: done } : {}), ...(feeling ? { feeling } : {}),
+          return { from: agent, ...(executive ? { lead: true } : {}), text, level, auto, model: choice.model, ...(view.drew.length ? { sources: view.drew } : {}), ...(done.length ? { actions: done } : {}), ...(feeling ? { feeling } : {}),
             ...(save ? { asked: question.id, general: general && !actions.length } : {}) };
         }
         tried.push({ agent, model: choice.model, why: result.why });
       }
-      return failed(executive ? `${this.claudeTrouble(tried.at(-1)?.why)} ${STILL_WORKS}` : 'No AI could answer.');
+      return failed(executive ? `${this.leaderTrouble(allowed[0], tried.at(-1)?.why)} ${STILL_WORKS}` : 'No AI could answer.');
     };
     const message = await attempt(auto && level === 'quick');
     if (!message || message.failed) return message;
@@ -293,7 +294,7 @@ export class DeskChat {
     const read = path => ({ ...notesOf(path.id), facts: this.actions.facts(path, mayUse) });
     const seen = { ...read(this.brain.get(id, all)), sources: sources.map(s => ({ name: id === EXECUTIVE ? fullName(s, all) : s.name, ...read(s) })), chat };
     const said = [...chat, question].filter(m => m.from === 'you' && !m.sources?.length).map(m => m.text).join('\n');
-    return { ...seen, said, drew: [...drew], ...(id === EXECUTIVE ? { desk: { ...this.actions.overview(), trackers: [...new Set(sources.map(s => s.tracker).filter(Boolean))], limits: this.limits(), along: this.along?.of === question.id ? this.along.text : '' } } : {}) };
+    return { ...seen, said, drew: [...drew], ...(id === EXECUTIVE ? { desk: { ...this.actions.overview(), trackers: [...new Set(sources.map(s => s.tracker).filter(Boolean))], limits: this.limits(), along: this.along?.of === question.id && this.along.for === agent ? this.along.text : '' } } : {}) };
   }
 
   // "Claude 40% of its 5 hours and 20% of the week; ..."

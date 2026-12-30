@@ -138,11 +138,11 @@ export function consultPrompt({ agent, question, now = new Date() }) {
     'You see only this question. You cannot open or change files. If something you need is missing, say what.', `THE QUESTION:\n${question}`].join('\n\n');
 }
 
-// A brief is Hub's own list; Claude only adds what comes first (morning) or what it adds up to (evening).
-// hidden: how many lines of it Claude may not read.
-export function briefPrompt({ kind, facts, hidden, now = new Date() }) {
+// A brief is Hub's own list; the Executive only adds what comes first (morning) or what it adds up to (evening).
+// hidden: how many lines of it that AI may not read.
+export function briefPrompt({ agent = 'claude', kind, facts, hidden, now = new Date() }) {
   const goals = facts.some(f => f.startsWith(GOAL));
-  return [`You are Claude, the Executive, the assistant at the top of the owner's own app, ${APP.name}. ${dateLine(now)}`, TONE,
+  return [`You are ${DESK_NAMES[agent]}, the Executive, the assistant at the top of the owner's own app, ${APP.name}. ${dateLine(now)}`, TONE,
     kind === 'morning' ? `${APP.self} just showed the owner the list below: what today holds. Add at most two sentences on what comes first and why.`
       : `${APP.self} just showed the owner the list below: what was finished or logged today. Add at most two sentences that sum it up.`,
     goals ? 'The lines that begin with Goal are what the owner wants to reach. Say in one short line for each goal what on the list served it, or that nothing on the list did.' : '',

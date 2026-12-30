@@ -385,3 +385,27 @@ test('in the house the Executive writes with an assistant: the house does it, sa
   await ask(executive, 'And now?');
   assert.doesNotMatch(calls.at(-1).prompt, /ASSISTANTS/, 'only what came with this message');
 });
+
+test('the owner chooses who the Executive is; that one gets nothing from a path closed to it, also not from an older answer', async () => {
+  const { chat, brain, calls } = inVault(({ prompt }) => ({ text: prompt.includes('for the rent') ? 'The rent is 40 blue marbles.' : 'Fine.' }));
+  const shut = brain.create({ name: 'Home' }), open = brain.create({ name: 'Garden' });
+  brain.update(shut.id, { agents: ['claude'] });
+  brain.writeNotes(shut.id, '- 40 blue marbles for the rent\n', brain.notes(shut.id).version);
+  brain.writeNotes(open.id, '- The gate squeaks\n', brain.notes(open.id).version);
+  const say = async (text, more = {}) => { chat.ask('executive', { text, ...more }); await chat.settled('executive'); return calls.at(-1); };
+  assert.equal(brain.get('executive').agents[0], 'claude');
+  assert.match((await say('Rent?')).prompt, /blue marbles/);
+  for (const ai of ['codex', 'agy']) {
+    brain.update('executive', { ai });
+    const { agent, prompt } = await say('And the gate?', { along: 'FROM THE HOUSE', alongFor: ai });
+    assert.equal(agent, ai);
+    assert.match(prompt, new RegExp(`You are ${ai === 'codex' ? 'Codex' : 'Gemini'}, the Executive`));
+    assert.match(prompt, /gate squeaks[\s\S]*FROM THE HOUSE|FROM THE HOUSE[\s\S]*gate squeaks/);
+    assert.doesNotMatch(prompt, /blue marbles/);
+    assert.deepEqual((({ from, lead }) => [from, lead])(brain.chat('executive').at(-1)), [ai, true]);
+  }
+  assert.doesNotMatch((await say('Again', { along: 'FROM THE HOUSE', alongFor: 'claude' })).prompt, /FROM THE HOUSE/, 'put together for another AI');
+  assert.throws(() => brain.update('executive', { ai: 'nobody' }));
+  assert.throws(() => brain.update('executive', { name: 'Boss' }), { code: 'PATH_FIXED' });
+  assert.equal(new brain.constructor(brain.settings).get('executive').agents[0], 'agy', 'it stays after a restart');
+});

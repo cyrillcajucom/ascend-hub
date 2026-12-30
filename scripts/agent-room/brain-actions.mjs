@@ -270,15 +270,15 @@ export class DeskActions {
     return done;
   }
 
-  // What the Executive's prompt knows of the whole Desk besides the notes and lists of the paths Claude may read.
+  // What the Executive's prompt knows of the whole Desk besides the notes and lists of the paths it may read.
   overview() {
-    const targets = this.targets();
+    const targets = this.targets(), leader = this.brain.leader();
     let reminders = [];
     try { reminders = this.reminders.list().filter(r => !r.doneAt); } catch { /* its own lists say so */ }
     const keeps = p => [this.hasTasks(p.id) && 'task list', p.tracker && `${p.tracker} tracker`, p.repo && 'project folder'].filter(Boolean).join(', ') || 'notes';
     return {
-      paths: targets.filter(p => p.agents.includes('claude')).map(p => `${p.id} | ${p.full} | ${keeps(p)}`),
-      closed: targets.filter(p => !p.agents.includes('claude')).map(p => {
+      paths: targets.filter(p => p.agents.includes(leader)).map(p => `${p.id} | ${p.full} | ${keeps(p)}`),
+      closed: targets.filter(p => !p.agents.includes(leader)).map(p => {
         const times = reminders.filter(r => r.path === p.id).map(r => dayAndTime(r.at));
         return `${p.id} | ${p.full}${times.length ? ` | reminders: ${times.join('; ')}` : ''}`;
       }),
