@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { commitAll, createProject, lastCommitDiff, renderPlan, rollback } from '../../scripts/agent-room/project.mjs';
+import { commitAll, createProject, finishWorktree, lastCommitDiff, renderPlan, rollback } from '../../scripts/agent-room/project.mjs';
 
 const log = dir => spawnSync('git', ['log', '--format=%s|%an'], { cwd: dir, encoding: 'utf8' }).stdout.trim().split('\n');
 
@@ -57,4 +57,26 @@ test('room commits ignore project hooks and signing config the agents could set'
   assert.match(commitAll(dir, 'task-1: a'), /^[0-9a-f]{7,}$/);
   assert.equal(existsSync(join(dir, 'pre-commit.marker')), false);
   assert.equal(existsSync(join(dir, 'post-commit.marker')), false);
+});
+
+test('a file with Windows line endings that was only touched is no change of the owner', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'room-crlf-'));
+  const git = (...args) => { const r = spawnSync('git', ['-C', dir, '-c', 'user.name=T', '-c', 'user.email=t@example.com', ...args], { encoding: 'utf8', windowsHide: true }); assert.equal(r.status, 0, r.stderr); return r.stdout; };
+  const file = join(dir, 'a.txt');
+  git('init', '-q', '-b', 'main');
+  git('config', 'core.autocrlf', 'true'); // as Git for Windows sets it
+  writeFileSync(file, 'old\r\n');
+  git('add', '-A');
+  git('commit', '-qm', 'a');
+  git('checkout', '-q', '-b', 'room/x');
+  writeFileSync(file, 'new\r\n');
+  git('commit', '-qam', 'b');
+  git('checkout', '-q', 'main');
+  const merge = () => finishWorktree(dir, join(dir, '..', 'no-such-copy'), 'room/x', 'main', 'merge');
+  writeFileSync(file, 'mine\r\n');
+  assert.throws(merge, /your own changes to a\.txt would be overwritten/);
+  writeFileSync(file, 'old\r\n');
+  utimesSync(file, new Date(), new Date(Date.now() - 60_000)); // an editor that saved it as it was
+  merge();
+  assert.match(readFileSync(file, 'utf8'), /^new\r?\n$/);
 });

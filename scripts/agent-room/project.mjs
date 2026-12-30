@@ -5,10 +5,11 @@ import { dirname, join, resolve, sep } from 'node:path';
 import { killTree } from './agents.mjs';
 import { roomError } from './paths.mjs';
 
-// autocrlf off: rollback must restore exactly what agents wrote, whatever the user's global git config.
 // Hooks, signing and fsmonitor off: agent-written config must not run code or block the room's own git calls.
-const IDENTITY = ['-c', 'user.name=Ascend Agent Room', '-c', 'user.email=agent-room@localhost', '-c', 'core.autocrlf=false',
+const SAFE = ['-c', 'user.name=Ascend Agent Room', '-c', 'user.email=agent-room@localhost',
   '-c', `core.hooksPath=${join(tmpdir(), 'ascend-room-no-hooks')}`, '-c', 'commit.gpgsign=false', '-c', 'core.fsmonitor=false'];
+// autocrlf off: rollback must restore exactly what agents wrote, whatever the user's global git config.
+const IDENTITY = [...SAFE, '-c', 'core.autocrlf=false'];
 
 function git(dir, args, input) {
   const result = spawnSync('git', [...IDENTITY, ...args], { cwd: dir, input, encoding: 'utf8', windowsHide: true, maxBuffer: 20 * 1024 * 1024, timeout: 60_000 });
@@ -453,6 +454,8 @@ export function checkMerge(repo, branch, baseBranch) {
   const current = git(repo, ['rev-parse', '--abbrev-ref', 'HEAD']).trim();
   if (current !== baseBranch) throw roomError('MERGE_REFUSED', `The repo is on ${current}, not ${baseBranch}. Switch back or keep the branch.`);
   if (Number(git(repo, ['rev-list', '--count', `${branch}..${baseBranch}`]))) throw roomError('MERGE_REFUSED', `${baseBranch} cannot fast-forward to ${branch}: it has newer commits.`);
+  // With the owner's own line endings Git finds out which files were only touched, and remembers it for what follows.
+  spawnSync('git', [...SAFE, 'status', '--porcelain'], { cwd: repo, windowsHide: true, timeout: 60_000, stdio: 'ignore' });
   const own = new Set(changedFiles(repo, 'HEAD'));
   const both = git(repo, ['diff', '--name-only', '--no-renames', '-z', baseBranch, branch, '--']).split('\0').filter(path => own.has(path));
   if (both.length) throw roomError('MERGE_REFUSED', `${baseBranch} cannot fast-forward to ${branch}: your own changes to ${both.join(', ')} would be overwritten by merge.`);
