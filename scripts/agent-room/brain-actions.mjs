@@ -225,6 +225,7 @@ export class DeskActions {
     if (action.state !== 'done' || action.type === 'correct') throw closed('This was already answered.');
     const { type, ref, text, path = pathId } = action;
     if (type === 'ask' || type === 'handoff') throw closed('This was already sent.');
+    if (type === 'entry') return { state: 'undone' }; // the house has taken it out of its list
     try {
       if (type === 'note' && !this.brain.dropNote(path, text)) throw roomError('NOTE_GONE', 'This note was already changed or removed in the notes.');
       if (type === 'task' || type === 'bug') this.tasks.remove(path, ref);
@@ -238,10 +239,17 @@ export class DeskActions {
     return { state: 'undone' };
   }
 
+  // What the house wrote down with an assistant, or why it could not.
+  kept(action, { state, text, ref, why }) {
+    if (action.type !== 'entry' || action.state !== 'waiting') throw closed('This was already answered.');
+    return state === 'done' ? { state, text: String(text).slice(0, 500), ref } : { state: 'refused', why: String(why ?? '').slice(0, 500) };
+  }
+
   // The owner's click on something that waited for it. What they have read and sent on is their own message from then on.
   accept(pathId, action, now = Date.now()) {
     if (action.state !== 'waiting') throw closed('This was already answered.');
     const { type, text } = action;
+    if (type === 'entry') throw closed('The house writes this down.');
     if (type === 'new-path') {
       const path = this.brain.get(pathId);
       const parent = path.kind === 'path' ? path.parent ?? path.id : null;

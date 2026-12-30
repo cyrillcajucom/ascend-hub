@@ -19,6 +19,7 @@ const STRONGER = 'asked for a stronger model';
 const STILL_WORKS = 'Reminders, Today and short entries such as "task …" still work.';
 const BRIEFS = { morning: ['Your day:', 'Nothing is planned for today.'], evening: ['Today:', 'Nothing was finished or logged today.'] };
 const MAX_COMMENT = 600;
+const MAX_ALONG = 12_000; // what the house may add to one message
 const clock = ms => new Date(ms).toTimeString().slice(0, 5);
 
 // Chats with the Desk's paths. A message is saved first. A short entry is carried out at once, without any AI; everything
@@ -46,7 +47,8 @@ export class DeskChat {
   settled(id) { return this.turns.get(id)?.done ?? Promise.resolve(); }
 
   // files: what the owner attached, as { path, data: base64 }. A message may be only files.
-  ask(id, { text, level = 'auto', files: upload } = {}) {
+  // along: only from the house, what the Executive should know for this one message. It is not kept in the chat.
+  ask(id, { text, level = 'auto', files: upload, along } = {}) {
     if (typeof text !== 'string' || (!text.trim() && !upload?.length) || text.length > MAX_MESSAGE) throw roomError('MESSAGE_INVALID', `A message is 1 to ${MAX_MESSAGE} characters.`);
     if (level !== 'auto' && !LEVELS.includes(level)) throw roomError('MESSAGE_INVALID', 'The level is auto, quick, normal or hard.');
     const attached = cleanUpload(upload);
@@ -55,6 +57,7 @@ export class DeskChat {
     // Only an AI can look at a file, so a message with one is never a short entry or an old question.
     const { about, ...short } = (!attached.length && this.actions.short(id, said, this.now())) || {};
     const message = this.keep(id, { from: 'you', text: said, ...(level === 'auto' ? {} : { level }), ...(about ? { sources: about } : {}) }, attached);
+    this.takeAlong(id, message, along);
     if (short.text) {
       this.brain.append(id, { from: 'hub', short: true, ...short });
       this.brain.save(`desk: ${id}`);
@@ -66,6 +69,10 @@ export class DeskChat {
       this.brain.save(`desk: ${id}`);
     } else this.start(id, turn => this.reply(id, message, turn));
     return message;
+  }
+
+  takeAlong(id, message, along) {
+    this.along = this.settings.house && id === EXECUTIVE && typeof along === 'string' ? { of: message.id, text: along.slice(0, MAX_ALONG) } : null;
   }
 
   // Adds a message of the owner to the chat, after its files.
@@ -90,12 +97,13 @@ export class DeskChat {
 
   // Answers the last question again when nobody did: an error, or Hub closed meanwhile. fresh: a saved answer did, and the
   // owner wants a new one.
-  retry(id, { fresh = false } = {}) {
+  retry(id, { fresh = false, along } = {}) {
     this.checkFree(id);
     const messages = this.brain.chat(id);
     const last = messages.at(-1);
     if (fresh ? !last?.saved : last?.from !== 'you' && !last?.failed) throw roomError('NOTHING_TO_RETRY');
     const question = messages.findLast(m => m.from === 'you');
+    this.takeAlong(id, question, along);
     this.start(id, turn => this.reply(id, question, turn));
   }
 
@@ -282,7 +290,7 @@ export class DeskChat {
     const read = path => ({ ...notesOf(path.id), facts: this.actions.facts(path, mayUse) });
     const seen = { ...read(this.brain.get(id, all)), sources: sources.map(s => ({ name: id === EXECUTIVE ? fullName(s, all) : s.name, ...read(s) })), chat };
     const said = [...chat, question].filter(m => m.from === 'you' && !m.sources?.length).map(m => m.text).join('\n');
-    return { ...seen, said, drew: [...drew], ...(id === EXECUTIVE ? { desk: { ...this.actions.overview(), trackers: [...new Set(sources.map(s => s.tracker).filter(Boolean))], limits: this.limits() } } : {}) };
+    return { ...seen, said, drew: [...drew], ...(id === EXECUTIVE ? { desk: { ...this.actions.overview(), trackers: [...new Set(sources.map(s => s.tracker).filter(Boolean))], limits: this.limits(), along: this.along?.of === question.id ? this.along.text : '' } } : {}) };
   }
 
   // "Claude 40% of its 5 hours and 20% of the week; ..."
@@ -358,10 +366,15 @@ export class DeskChat {
   }
 
   // The owner's click on one action of an answer.
-  act(id, { message, n, do: what } = {}) {
+  act(id, { message, n, do: what, ...how } = {}) {
     const holder = this.brain.chat(id).find(m => m.id === message);
     const action = holder?.actions?.find(a => a.n === n);
     if (!action) throw roomError('ACTION_UNKNOWN');
+    if (what === 'kept') {
+      const kept = this.brain.mark(id, message, n, this.actions.kept(action, how));
+      this.brain.save(`desk: ${id}`);
+      return kept;
+    }
     if (what !== 'undo' && what !== 'accept') throw roomError('ACTION_CLOSED', 'This was already answered.');
     const asks = what === 'accept' && action.type === 'ask' && action.state === 'waiting';
     if (asks) this.checkFree(id);

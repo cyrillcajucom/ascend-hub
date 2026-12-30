@@ -91,6 +91,7 @@ function actionsHelp(path, now, desk) {
     ...logs.map(log => ['log', { values: log.values, ...at }, log.says]),
     ['note', { text: 'one fact on one line', ...(path.house ? at : {}) }, `note: keeps one fact worth remembering in ${path.house ? 'the notes of that path, or without a path in your own' : desk ? 'your own' : 'this path\'s'} notes, at most ${MAX_NOTE} characters. Use it for lasting facts such as dates, names, decisions and preferences. Do not repeat what the notes already say.`],
     ['new-path', { name: 'Short name' }, 'new-path: suggests a new path. The owner decides.'],
+    path.house && desk && ['entry', { ...at, list: 'the list', values: { field: 'value' }, guessed: ['field'], text: 'their words' }, 'entry: writes something down with one of the owner\'s assistants, when what they say belongs to its list. Take the ids of the path, the list and its fields from the owner\'s assistants below. In guessed name each number the owner did not say. Add "day" (like 2026-12-30) or "time" (like 13:10) only when the owner says when it was. When two assistants could be meant, ask which one instead.'],
     path.house && desk && ['assistant', { text: 'the owner\'s own sentence' }, 'assistant: when the owner wants somebody who keeps track of something for them or does one kind of thing for good ("you will be …", "I want someone who …", "track my …"). Copy their sentence. The house then looks around, suggests how it works, and the owner decides. Not for a single task, reminder or question, and not when a path below does it already.'],
     ...(desk ? [
       ['handoff', { text: 'the whole message', ...at }, `handoff: sends a message to the chat of a path, where its own AIs answer it.${path.house ? ' It starts only after the owner clicks.' : ''}`],
@@ -115,6 +116,7 @@ function deskSection(desk) {
     list('Reminders the owner gave to Vision, their voice assistant. Only Vision can close them:', desk.vision),
     `Agent Room: ${desk.room}`,
     desk.limits ? `Plan limits: ${desk.limits}` : '',
+    desk.along ?? '',
   ].filter(Boolean).join('\n\n');
 }
 
@@ -248,6 +250,12 @@ function readExecutiveAction(value, { n, type, text }, { targets, house }, refus
   if (named && type === 'note' && !house) return refuse('The Executive cannot change the notes of a path.');
   if (named && !target && !['new-path', 'ask'].includes(type)) return refuse(`${APP.self} found no path called "${String(value.path).slice(0, 60)}".`);
   const place = target ? { path: target.id } : {};
+  if (type === 'entry' && house) {
+    if (!target) return refuse('It did not say which assistant.');
+    const { list, values, guessed = [], day, time } = value;
+    if (!values || typeof values !== 'object' || Array.isArray(values) || JSON.stringify(value).length > 3000) return refuse('It did not say what to write down.');
+    return { n, type, text: text.slice(0, MAX_NOTE), state: 'waiting', ...place, list: oneLine(list), values, guessed: Array.isArray(guessed) ? guessed.map(String) : [], ...(day ? { day: String(day) } : {}), ...(time ? { time: String(time) } : {}) };
+  }
   if (type === 'assistant' && house) return text && text.length <= 1000 ? { n, type, text, state: 'waiting' } : refuse('It did not say what for.');
   if (!['ask', 'handoff', 'start'].includes(type)) {
     const action = readOwnAction(value, { n, type, text }, refuse);

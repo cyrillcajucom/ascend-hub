@@ -368,3 +368,20 @@ test('a yes to an assistant is noted once, and nothing else is made by the engin
   assert.throws(() => act(executive, m, 1, 'accept'));
   assert.equal(brain.list().length, before);
 });
+
+test('in the house the Executive writes with an assistant: the house does it, says how it went, and it can be taken back', async () => {
+  const offer = { type: 'entry', path: 'Work', list: 'care', values: { plant: 'Fern', water: 200 }, guessed: ['water'], text: 'I watered the fern' };
+  const { chat, calls, executive, ask, act } = inVault(() => actions(offer, { ...offer, path: undefined }, { ...offer, values: 'x' }));
+  chat.ask('executive', { text: 'I watered the fern', along: 'THE OWNER\'S ASSISTANTS:\n- work: Care' });
+  await chat.settled('executive');
+  assert.match(calls.at(-1).prompt, /THE OWNER'S ASSISTANTS:\n- work: Care[\s\S]*THE OWNER'S MESSAGE/);
+  const m = chat.brain.chat('executive').at(-1), [one, two, three] = m.actions;
+  assert.deepEqual([one.state, one.type, one.values, one.guessed], ['waiting', 'entry', offer.values, ['water']]);
+  assert.deepEqual([two.state, three.state], ['refused', 'refused']);
+  const kept = chat.act('executive', { message: m.id, n: 1, do: 'kept', state: 'done', text: 'Fern, ~200 ml', ref: ['k3fa9c'] }).actions[0];
+  assert.deepEqual([kept.state, kept.text, kept.ref], ['done', 'Fern, ~200 ml', ['k3fa9c']]);
+  assert.throws(() => chat.act('executive', { message: m.id, n: 1, do: 'kept', state: 'done', text: 'x', ref: [] }));
+  assert.equal(act(executive, m, 1, 'undo').state, 'undone');
+  await ask(executive, 'And now?');
+  assert.doesNotMatch(calls.at(-1).prompt, /ASSISTANTS/, 'only what came with this message');
+});
